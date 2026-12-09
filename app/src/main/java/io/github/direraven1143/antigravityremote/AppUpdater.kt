@@ -446,7 +446,7 @@ object AppUpdater {
                 }
                 out.toByteArray()
             }
-            return bytes.toString(Charsets.UTF_8.name())
+            return bytes.toString(Charsets.UTF_8)
         } finally {
             conn.disconnect()
         }
