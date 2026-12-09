@@ -2020,6 +2020,7 @@ fun AntigravityRemoteScreen(
     val latestOnRemoteReadyConfirmed by rememberUpdatedState(onRemoteReadyConfirmed)
     val latestOnPageNavigationStarted by rememberUpdatedState(onPageNavigationStarted)
     val latestOnAgentEvent by rememberUpdatedState(onAgentEvent)
+    var latestZhCnDiag by remember { mutableStateOf("unreported") }
     val showReconnectingMask = false
     val latestDownloadedApkFile by rememberUpdatedState(downloadedApkFile)
     val latestAwaitingInstallPermission by rememberUpdatedState(awaitingInstallPermission)
@@ -3485,7 +3486,18 @@ fun AntigravityRemoteScreen(
                                     )
                                 )
                             } catch (_: Exception) {
-                                null
+                                try {
+                                    WebViewCompat.addDocumentStartJavaScript(
+                                        webView,
+                                        docStartScript,
+                                        setOf(
+                                            "https://antigravity.google.com",
+                                            "https://antigravity.google"
+                                        )
+                                    )
+                                } catch (_: Exception) {
+                                    null
+                                }
                             }
                         } else {
                             null
@@ -3702,6 +3714,20 @@ fun AntigravityRemoteScreen(
                             fun isChineseUiEnabled(): Boolean = prefs.isChineseUiEnabled()
 
                             @JavascriptInterface
+                            fun getZhCnDictChunkCount(): Int = ChineseLocalizationLoader.getDictChunkCount(ctx)
+
+                            @JavascriptInterface
+                            fun getZhCnDictChunk(index: Int): String = ChineseLocalizationLoader.getDictChunk(ctx, index)
+
+                            @JavascriptInterface
+                            fun onZhCnDiag(diagJson: String) {
+                                val sanitized = diagJson.take(512)
+                                webView.post {
+                                    latestZhCnDiag = sanitized
+                                }
+                            }
+
+                            @JavascriptInterface
                             fun areBackgroundAlertsEnabled(): Boolean = prefs.isBackgroundAlertsEnabled()
 
                             @JavascriptInterface
@@ -3862,7 +3888,10 @@ fun AntigravityRemoteScreen(
                                 ChineseLocalizationLoader.buildToggleScript(false)
                             }
                             if (zhScript.isNotBlank()) {
-                                targetView.evaluateJavascript(zhScript, null)
+                                targetView.evaluateJavascript(
+                                    "if (window.__agyZhCnInstalled) { ${ChineseLocalizationLoader.buildRescanScript(zhEnabledNow)} } else { $zhScript }",
+                                    null
+                                )
                             }
                             if (zhEnabledNow) {
                                 val rescanDelays = longArrayOf(400L, 1_500L, 3_500L)
@@ -5010,6 +5039,7 @@ fun AntigravityRemoteScreen(
                     appendLine("autoCompact=enabled:$autoCompactEnabled, thresh:$autoCompactThreshold, status:$lastAutoCompactStatus, liveCtx:${active != null && active.conversationId in liveContextConvIds}, lockedConvs:${autoCompactLedger.size}, activeLocked:$activeLocked")
                     appendLine("autoReload=$autoReloadDiag")
                     appendLine("startup=$startupDiag, hostPicker=$hostPickerDiag, savedRemote:${AntigravityConfig.isRemoteInstanceUrl(prefs.getLastVisitedUrl())}, ready:$remoteSessionReady, mask:$showReconnectingMask, cleanRtc:$cleanWebRtcMode")
+                    appendLine("zhCnDiag=$latestZhCnDiag")
                     appendLine("url=$currentUrl")
                     if (usageState.quotaBuckets.isNotEmpty()) {
                         val bList = usageState.quotaBuckets.take(8).joinToString(", ") { b ->

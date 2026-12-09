@@ -64,7 +64,19 @@ class FusedFeaturesTest {
     }
 
     @Test
-    fun assetScriptsIncludeShadowDomAndSubdomainSupport() {
+    fun chunkSlicingKeepsBinderIpcUnderLimit() {
+        val sample = "a".repeat(250_000)
+        val chunks = ChineseLocalizationLoader.splitIntoChunks(sample)
+        assertEquals(3, chunks.size)
+        assertEquals(100_000, chunks[0].length)
+        assertEquals(100_000, chunks[1].length)
+        assertEquals(50_000, chunks[2].length)
+        assertEquals(sample, chunks.joinToString(""))
+        assertTrue(ChineseLocalizationLoader.splitIntoChunks("").isEmpty())
+    }
+
+    @Test
+    fun assetScriptsAndDictionaryMatchDesktopParityAndWebViewIsolation() {
         val candidates = listOf(
             java.io.File("src/main/assets"),
             java.io.File("app/src/main/assets")
@@ -76,11 +88,43 @@ class FusedFeaturesTest {
             assertTrue(zh.contains("contentDocument"))
             assertTrue(zh.contains(".antigravity.google.com"))
             assertTrue(zh.contains("aria-placeholder"))
+            assertTrue(zh.contains("getZhCnDictChunkCount"))
+            assertFalse(zh.contains("cls.indexOf('monaco-')"))
+            assertFalse(zh.contains("['placeholder', 'title', 'aria-label']"))
+            assertFalse(zh.contains("cur.getAttribute('translate') === 'no'"))
 
             val obs = java.io.File(assetsDir, "session_observer.js").readText()
             assertTrue(obs.contains("attachShadow"))
             assertTrue(obs.contains("contentDocument"))
             assertTrue(obs.contains(".antigravity.google.com"))
+            assertTrue(obs.contains("monaco-editor"))
+            assertFalse(obs.contains("cls.indexOf('monaco-')"))
+
+            val dictFile = java.io.File(assetsDir, "zh_cn_dict.json")
+            assertTrue(dictFile.exists())
+            val dict = org.json.JSONObject(dictFile.readText(Charsets.UTF_8))
+            assertTrue(dict.length() > 4000)
+
+            assertEquals("会话列表", dict.getString("Conversations"))
+            assertEquals("搜索对话...", dict.getString("Search for conversations..."))
+            assertEquals("提问任何问题，使用 @ 提及，/ 执行操作", dict.getString("Ask anything, @ to mention, / for actions"))
+            assertEquals("提供反馈", dict.getString("Give Feedback"))
+            assertEquals("设置", dict.getString("Settings"))
+            assertEquals("通用常规", dict.getString("General"))
+            assertEquals("应用设置", dict.getString("Application"))
+            assertEquals("外观", dict.getString("Appearance"))
+            assertEquals("快捷键", dict.getString("Shortcuts"))
+            assertEquals("通知设置", dict.getString("Notifications"))
+            assertEquals("驱动模型", dict.getString("Models"))
+            assertEquals("浏览器", dict.getString("Browser"))
+            assertEquals("思考中", dict.getString("Thinking"))
+
+            assertFalse(dict.has("Antigravity"))
+            assertFalse(dict.has("Low"))
+            assertFalse(dict.has("Medium"))
+            assertFalse(dict.has("High"))
+            assertFalse(dict.has("XHigh"))
+            assertFalse(dict.has("now"))
         }
     }
 }

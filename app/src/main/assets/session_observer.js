@@ -61,6 +61,9 @@
     '始终允许': 1,
     '始终自动继续': 1,
     '本会话始终允许': 1,
+    '是，且始终允许': 1,
+    '是，且在此项目中始终允许': 1,
+    '是，且在此会话中始终允许': 1,
     '全部接受': 1,
     '运行命令': 1,
     '全部允许': 1
@@ -74,6 +77,7 @@
     'execute': 1,
     'apply changes': 1,
     '仅允许本次': 1,
+    '批准': 1,
     '允许': 1,
     '执行': 1,
     '应用改动': 1
@@ -94,8 +98,14 @@
     '仅允许本次': 1,
     '本会话始终允许': 1,
     '始终允许': 1,
+    '是，且始终允许': 1,
+    '是，且在此项目中始终允许': 1,
+    '是，且在此会话中始终允许': 1,
+    '批准': 1,
     '允许': 1,
+    '驳回': 1,
     '拒绝': 1,
+    '全部驳回': 1,
     '全部接受': 1,
     '运行命令': 1
   };
@@ -115,8 +125,11 @@
   var STOP_GENERATING_BUTTONS = {
     'stop': 1,
     'stop generating': 1,
+    'stop execution': 1,
     '停止': 1,
-    '停止生成': 1
+    '停止生成': 1,
+    '停止执行': 1,
+    '停止智能体': 1
   };
 
   var ACTIVE_STATUS_TEXT = {
@@ -129,10 +142,15 @@
     'working': 1,
     'running': 1,
     'planning': 1,
+    '思考中': 1,
     '思考中…': 1,
+    '生成中': 1,
     '生成中…': 1,
+    '执行中': 1,
     '执行中…': 1,
+    '运行中': 1,
     '运行中…': 1,
+    '规划中': 1,
     '规划中…': 1
   };
 
@@ -159,7 +177,9 @@
       if (cur.isContentEditable) return true;
       var cls = typeof cur.className === 'string' ? cur.className : '';
       if (cls && (
-        cls.indexOf('monaco-') !== -1 ||
+        cls.indexOf('monaco-editor') !== -1 ||
+        cls.indexOf('terminal') !== -1 ||
+        cls.indexOf('xterm') !== -1 ||
         cls.indexOf('cm-editor') !== -1 ||
         cls.indexOf('hljs') !== -1 ||
         cls.indexOf('prism') !== -1 ||

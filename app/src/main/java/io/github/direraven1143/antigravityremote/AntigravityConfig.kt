@@ -288,7 +288,10 @@ object AntigravityConfig {
                             (ph && lowVal === ph) ||
                             lowVal.indexOf('ask anything') === 0 ||
                             lowVal.indexOf('type a message') === 0 ||
-                            lowVal.indexOf('send a message') === 0;
+                            lowVal.indexOf('send a message') === 0 ||
+                            lowVal.indexOf('提问任何问题') === 0 ||
+                            lowVal.indexOf('输入消息') === 0 ||
+                            lowVal.indexOf('发送消息') === 0;
                     };
 
                     const agyHasBusyControl = function(doc) {
@@ -302,8 +305,11 @@ object AntigravityConfig {
                             const title = ((b.getAttribute && b.getAttribute('title')) || '').trim().toLowerCase();
                             const txt = (b.textContent || '').trim().toLowerCase();
                             if (aria.indexOf('stop') !== -1 || title.indexOf('stop') !== -1 || txt === 'stop' ||
-                                (aria.indexOf('cancel') !== -1 && txt.indexOf('compact') !== -1) ||
-                                txt.indexOf('compacting') !== -1) {
+                                aria.indexOf('停止') !== -1 || title.indexOf('停止') !== -1 || txt === '停止' ||
+                                txt === '停止执行' || txt === '停止生成' ||
+                                (aria.indexOf('cancel') !== -1 && (txt.indexOf('compact') !== -1 || txt.indexOf('压缩') !== -1)) ||
+                                txt.indexOf('compacting') !== -1 ||
+                                txt.indexOf('正在压缩上下文') !== -1) {
                                 return true;
                             }
                         }
@@ -467,7 +473,12 @@ object AntigravityConfig {
                                 lbl.indexOf('record') !== -1 || lbl.indexOf('attach') !== -1 ||
                                 lbl.indexOf('upload') !== -1 || lbl.indexOf('image') !== -1 ||
                                 lbl.indexOf('model') !== -1 || lbl.indexOf('plus') !== -1 ||
-                                lbl.indexOf('add') !== -1;
+                                lbl.indexOf('add') !== -1 || lbl.indexOf('停止') !== -1 ||
+                                lbl.indexOf('取消') !== -1 || lbl.indexOf('语音') !== -1 ||
+                                lbl.indexOf('麦克风') !== -1 || lbl.indexOf('录音') !== -1 ||
+                                lbl.indexOf('附加') !== -1 || lbl.indexOf('上传') !== -1 ||
+                                lbl.indexOf('图片') !== -1 || lbl.indexOf('模型') !== -1 ||
+                                lbl.indexOf('添加') !== -1;
                         };
                         const enabledBtns = rawBtns.filter(function(btn) {
                             if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') return false;
@@ -484,7 +495,8 @@ object AntigravityConfig {
                         const labeled = enabledBtns.filter(function(btn) {
                             const label = ((btn.getAttribute('aria-label') || '') + ' ' + (btn.title || '') + ' ' + (btn.innerText || '')).toLowerCase();
                             if (isExcludedLabel(label)) return false;
-                            return label.indexOf('send') !== -1 || label.indexOf('submit') !== -1;
+                            return label.indexOf('send') !== -1 || label.indexOf('submit') !== -1 ||
+                                label.indexOf('发送') !== -1 || label.indexOf('提交') !== -1;
                         });
                         if (labeled.length > 0) {
                             labeled.sort(function(a, b) {
@@ -559,7 +571,7 @@ object AntigravityConfig {
                                     ? (((n.getAttribute && (n.getAttribute('aria-label') || n.getAttribute('title'))) || '').trim())
                                     : '';
                                 if (!rawTxt && !btnLabel) continue;
-                                if (rawTxt && /^compacting\.{0,3}$/i.test(rawTxt) && r.width <= 240 && r.height <= 64 && (!ch || ch.length <= 2)) {
+                                if (rawTxt && (/^compacting\.{0,3}$/i.test(rawTxt) || /^正在压缩上下文(?:\.{0,3}|…)?$/.test(rawTxt)) && r.width <= 240 && r.height <= 64 && (!ch || ch.length <= 2)) {
                                     return true;
                                 }
                                 if (rawTxt && /^(?:[><»›×x]\s*)?\/?compact$/i.test(rawTxt) &&
@@ -585,7 +597,7 @@ object AntigravityConfig {
                             for (let j = 0; j < chatRects.length; j++) {
                                 const item = chatRects[j];
                                 if (item.top <= lowestCompactBottom + 6) continue;
-                                if (/^compacting\.{0,3}$/i.test(item.txt)) continue;
+                                if (/^compacting\.{0,3}$/i.test(item.txt) || /^正在压缩上下文(?:\.{0,3}|…)?$/.test(item.txt)) continue;
                                 const isMetaOrActionItem = item.isBtn ||
                                     /^(?:just now|\d+\s*[smhdw](?:\s*ago)?|copy|copied|undo|edit|retry|revert|like|dislike|good|bad|helpful|not helpful|btn)$/i.test(item.txt) ||
                                     (item.bottom <= lowestCompactBottom + 48 &&
@@ -2533,7 +2545,7 @@ object AntigravityConfig {
                                 return rect.width > 0 && rect.height > 0;
                             };
                             const isSelectorButton = function(el, txt) {
-                                if (!txt || txt.length > 48 || txt.indexOf('go to instance selector') === -1) {
+                                if (!txt || txt.length > 48 || (txt.indexOf('go to instance selector') === -1 && txt.indexOf('前往实例选择页') === -1)) {
                                     return false;
                                 }
                                 const tag = (el.tagName || '').toUpperCase();
@@ -2589,24 +2601,40 @@ object AntigravityConfig {
                                             if (!isInsideProseOrCode(el)) {
                                                 const matchesEmptyCard =
                                                     txt === 'instance disconnected' ||
+                                                    txt === '桌面实例已断开' ||
                                                     (txt.indexOf('instance disconnected') !== -1 &&
                                                         (txt.indexOf('no longer connected') !== -1 || txt.indexOf('pick another one') !== -1)) ||
+                                                    (txt.indexOf('桌面实例已断开') !== -1 &&
+                                                        (txt.indexOf('已断开连接') !== -1 || txt.indexOf('选择其他实例') !== -1)) ||
                                                     txt.indexOf('this instance is no longer connected') !== -1 ||
-                                                    txt.indexOf('waiting for connection or wi-fi to resume') !== -1;
+                                                    txt.indexOf('当前桌面实例已断开连接') !== -1 ||
+                                                    txt.indexOf('waiting for connection or wi-fi to resume') !== -1 ||
+                                                    txt.indexOf('正在等待连接或 wi-fi 恢复') !== -1;
                                                 const matchesBoot = !matchesEmptyCard && rawTxt.length <= 96 && (
                                                     txt.indexOf('connecting to instance') !== -1 ||
                                                     txt.indexOf('connecting to remote') !== -1 ||
                                                     txt.indexOf('starting instance') !== -1 ||
                                                     txt.indexOf('establishing connection') !== -1 ||
+                                                    txt.indexOf('正在连接到桌面实例') !== -1 ||
+                                                    txt.indexOf('正在连接远程主机') !== -1 ||
+                                                    txt.indexOf('正在启动实例') !== -1 ||
+                                                    txt.indexOf('正在建立连接') !== -1 ||
                                                     txt === 'connecting...' ||
-                                                    txt === 'connecting…'
+                                                    txt === 'connecting…' ||
+                                                    txt === '正在连接...' ||
+                                                    txt === '正在连接…'
                                                 );
                                                 const matchesToast = !matchesEmptyCard && !matchesBoot && rawTxt.length <= 120 && (
                                                     txt.indexOf('waiting for connection') !== -1 ||
                                                     txt.indexOf('trying to reconnect') !== -1 ||
                                                     txt.indexOf('connection lost') !== -1 ||
                                                     txt.indexOf('reconnecting...') !== -1 ||
-                                                    txt.indexOf('reconnecting…') !== -1
+                                                    txt.indexOf('reconnecting…') !== -1 ||
+                                                    txt.indexOf('正在等待连接恢复') !== -1 ||
+                                                    txt.indexOf('正在尝试重连') !== -1 ||
+                                                    txt.indexOf('连接已断开') !== -1 ||
+                                                    txt.indexOf('重连中...') !== -1 ||
+                                                    txt.indexOf('重连中…') !== -1
                                                 );
                                                 if (!sawEmptyStateCardText && matchesEmptyCard && isVisibleNow(el)) {
                                                     sawEmptyStateCardText = true;

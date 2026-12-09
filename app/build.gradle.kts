@@ -20,8 +20,8 @@ android {
         applicationId = "com.antigravity.mobile.cn"
         minSdk = 26
         targetSdk = 34
-        versionCode = 75
-        versionName = "1.5.3-cn"
+        versionCode = 76
+        versionName = "1.5.4-cn"
     }
 
     if (keystorePropsFile.exists()) {
