@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path
+        name="camera_captures"
+        path="."/>
+    <external-cache-path
+        name="external_captures"
+        path="."/>
+    <files-path
+        name="shared_files"
+        path="."/>
+</paths>
