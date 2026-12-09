@@ -16,7 +16,7 @@
 
 ## 安全加固项
 * `AndroidManifest.xml` 已显式关闭 `android:allowBackup="false"` 与 `android:usesCleartextTraffic="false"`。
-* `WebViewCompat.addDocumentStartJavaScript` 注入作用域已由 `setOf("*")` 收窄为仅限 `https://antigravity.google.com` 与 `https://antigravity.google`。
+* 三个 `document-start` 脚本拆分独立注册（规避 Android Binder 1MB 上限并覆盖远程内嵌子帧），各脚本首行严格白名单校验（顶层仅限 `antigravity.google.com` / `antigravity.google`，子帧校验 `isOfficialTopUrl()`，彻底排除 `accounts.google.com` 等登录页）。
 * 独立应用包名 `com.antigravity.mobile.cn`，可与浏览器 PWA 共存互不干扰。
 
 ## 云端获取 APK

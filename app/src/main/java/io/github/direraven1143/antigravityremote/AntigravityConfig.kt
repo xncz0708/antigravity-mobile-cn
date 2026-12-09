@@ -126,6 +126,13 @@ object AntigravityConfig {
 
     val NATIVE_FEEL_INJECTION_SCRIPT: String = """
         (function() {
+            const _agyHost = (window.location && window.location.hostname ? String(window.location.hostname) : '').toLowerCase();
+            if (_agyHost === 'accounts.google.com' ||
+                _agyHost.endsWith('.accounts.google.com') ||
+                _agyHost === 'myaccount.google.com' ||
+                _agyHost === 'accounts.youtube.com') {
+                return;
+            }
             // 1. Intercept URL.createObjectURL / revokeObjectURL + <a download="..."> + cross-frame relay FIRST
             //    so document-start runs cleanly in all frames before document.head/documentElement exists.
             try {
@@ -316,10 +323,24 @@ object AntigravityConfig {
                         return false;
                     };
 
+                    const agyIsSearchInput = function(el) {
+                        if (!el || el.nodeType !== 1) return false;
+                        if (el.tagName === 'INPUT') {
+                            const t = String(el.type || '').toLowerCase();
+                            if (t === 'search') return true;
+                        }
+                        const hint = (
+                            (el.getAttribute && (el.getAttribute('placeholder') || el.getAttribute('aria-placeholder') || el.getAttribute('aria-label'))) || ''
+                        ).toLowerCase();
+                        return hint.indexOf('search') !== -1 || hint.indexOf('搜索') !== -1 ||
+                            hint.indexOf('filter') !== -1 || hint.indexOf('筛选') !== -1;
+                    };
+
                     const agyFindComposerInDoc = function(doc) {
                         const rootDoc = doc || document;
                         const sel = 'textarea, [contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"], [role="textbox"], input[type="text"]';
                         const list = Array.from(rootDoc.querySelectorAll(sel)).filter(function(el) {
+                            if (agyIsSearchInput(el)) return false;
                             const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
                             return rect && rect.width > 80 && rect.height > 16;
                         });
@@ -338,6 +359,10 @@ object AntigravityConfig {
                         const needle = text.trim().toLowerCase();
                         const doc = el.ownerDocument || document;
                         const win = doc.defaultView || window;
+                        const beforeText = agyGetComposerText(el);
+                        const wasEmpty = agyIsComposerEmptyOrPlaceholder(el);
+                        const shouldReplace = wasEmpty || text.indexOf('/') === 0;
+                        const insertPayload = (!shouldReplace && beforeText) ? (' ' + text) : text;
                         const hasExpectedText = function() {
                             if (!needle) return true;
                             const cur = agyGetComposerText(el).toLowerCase();
@@ -372,70 +397,83 @@ object AntigravityConfig {
                             return;
                         }
 
-                        const selectAllInEl = function() {
+                        const placeSelectionInEl = function(selectAll) {
                             try {
                                 el.focus();
                                 const sel = win.getSelection ? win.getSelection() : null;
                                 if (sel && doc.createRange) {
                                     const range = doc.createRange();
-                                    range.selectNodeContents(el);
+                                    if (selectAll) {
+                                        range.selectNodeContents(el);
+                                    } else {
+                                        const targetNode = (el.lastElementChild && el.lastElementChild.tagName === 'P')
+                                            ? el.lastElementChild
+                                            : el;
+                                        range.selectNodeContents(targetNode);
+                                        range.collapse(false);
+                                    }
                                     sel.removeAllRanges();
                                     sel.addRange(range);
                                 }
                             } catch (_) {}
                         };
 
-                        // Attempt 1: execCommand('insertText') with explicit Range, then wait 100ms for Lexical/React flush
-                        selectAllInEl();
-                        try { doc.execCommand('insertText', false, text); } catch (_) {}
+                        // Sync Lexical internal selection via focus + selectionchange before injecting
+                        placeSelectionInEl(shouldReplace);
                         setTimeout(function() {
-                            if (hasExpectedText()) {
-                                onInserted(true);
-                                return;
-                            }
-                            if (!agyIsComposerEmptyOrPlaceholder(el)) {
-                                onInserted(false);
-                                return;
-                            }
-                            // Attempt 2 (only if composer is still empty): InputEvent('beforeinput')
-                            selectAllInEl();
-                            try {
-                                if (typeof win.InputEvent === 'function') {
-                                    el.dispatchEvent(new win.InputEvent('beforeinput', {
-                                        bubbles: true,
-                                        cancelable: true,
-                                        inputType: 'insertText',
-                                        data: text
-                                    }));
-                                }
-                            } catch (_) {}
+                            // Attempt 1: execCommand('insertText')
+                            placeSelectionInEl(shouldReplace);
+                            try { doc.execCommand('insertText', false, insertPayload); } catch (_) {}
                             setTimeout(function() {
                                 if (hasExpectedText()) {
                                     onInserted(true);
                                     return;
                                 }
-                                if (!agyIsComposerEmptyOrPlaceholder(el)) {
+                                // Only bail early if Attempt 1 mutated the composer unexpectedly
+                                if (agyGetComposerText(el) !== beforeText) {
                                     onInserted(false);
                                     return;
                                 }
-                                // Attempt 3 (only if composer is still empty): ClipboardEvent('paste')
-                                selectAllInEl();
+                                // Attempt 2: InputEvent('beforeinput') — native Lexical handler
+                                placeSelectionInEl(shouldReplace);
                                 try {
-                                    if (typeof win.DataTransfer === 'function' && typeof win.ClipboardEvent === 'function') {
-                                        const dt = new win.DataTransfer();
-                                        dt.setData('text/plain', text);
-                                        el.dispatchEvent(new win.ClipboardEvent('paste', {
+                                    if (typeof win.InputEvent === 'function') {
+                                        el.dispatchEvent(new win.InputEvent('beforeinput', {
                                             bubbles: true,
                                             cancelable: true,
-                                            clipboardData: dt
+                                            inputType: 'insertText',
+                                            data: insertPayload
                                         }));
                                     }
                                 } catch (_) {}
                                 setTimeout(function() {
-                                    onInserted(hasExpectedText());
-                                }, 100);
-                            }, 100);
-                        }, 100);
+                                    if (hasExpectedText()) {
+                                        onInserted(true);
+                                        return;
+                                    }
+                                    if (agyGetComposerText(el) !== beforeText) {
+                                        onInserted(false);
+                                        return;
+                                    }
+                                    // Attempt 3: ClipboardEvent('paste') — Lexical PASTE_COMMAND fallback
+                                    placeSelectionInEl(shouldReplace);
+                                    try {
+                                        if (typeof win.DataTransfer === 'function' && typeof win.ClipboardEvent === 'function') {
+                                            const dt = new win.DataTransfer();
+                                            dt.setData('text/plain', insertPayload);
+                                            el.dispatchEvent(new win.ClipboardEvent('paste', {
+                                                bubbles: true,
+                                                cancelable: true,
+                                                clipboardData: dt
+                                            }));
+                                        }
+                                    } catch (_) {}
+                                    setTimeout(function() {
+                                        onInserted(hasExpectedText());
+                                    }, 90);
+                                }, 90);
+                            }, 90);
+                        }, 45);
                     };
 
                     const agyDispatchEnter = function(el) {
@@ -783,9 +821,14 @@ object AntigravityConfig {
                             } else if (d.__agyPromptCmdRes && window.top === window) {
                                 window.__agyLastPromptCmdRes = d.__agyPromptCmdRes;
                                 const st = String(d.__agyPromptCmdRes.status || '');
+                                const resId = String(d.__agyPromptCmdRes.id || '');
                                 if (window.AntigravityBridge && window.AntigravityBridge.onAutoCompactResult &&
-                                    d.__agyPromptCmdRes.id && String(d.__agyPromptCmdRes.id).indexOf('ac_') === 0) {
+                                    resId.indexOf('ac_') === 0) {
                                     window.AntigravityBridge.onAutoCompactResult(st);
+                                }
+                                if (window.AntigravityBridge && window.AntigravityBridge.onPromptCmdResult &&
+                                    resId.indexOf('pr_') === 0) {
+                                    window.AntigravityBridge.onPromptCmdResult(resId, st);
                                 }
                             }
                         } catch (_) {}
@@ -6612,12 +6655,27 @@ object AntigravityConfig {
         """.trimIndent()
     }
 
-    fun buildPromptInjectionScript(textToInsert: String, autoSend: Boolean): String {
+    fun buildPromptInjectionScript(
+        textToInsert: String,
+        autoSend: Boolean,
+        commandId: String = "pr_${System.currentTimeMillis()}"
+    ): String {
         return """
             (function() {
                 try {
                     const text = ${JSONObject.quote(textToInsert)};
                     const autoSend = $autoSend;
+                    const cmdId = ${JSONObject.quote(commandId)};
+
+                    const isSearchLike = function(el) {
+                        if (!el || el.nodeType !== 1) return false;
+                        if (el.tagName === 'INPUT' && String(el.type || '').toLowerCase() === 'search') return true;
+                        const hint = (
+                            (el.getAttribute && (el.getAttribute('placeholder') || el.getAttribute('aria-placeholder') || el.getAttribute('aria-label'))) || ''
+                        ).toLowerCase();
+                        return hint.indexOf('search') !== -1 || hint.indexOf('搜索') !== -1 ||
+                            hint.indexOf('filter') !== -1 || hint.indexOf('筛选') !== -1;
+                    };
 
                     const queryDeep = function(rootDoc, selector) {
                         const out = [];
@@ -6693,11 +6751,12 @@ object AntigravityConfig {
                     };
 
                     let target = getDeepActive(document);
-                    if (!isEditable(target)) {
+                    if (!isEditable(target) || isSearchLike(target)) {
                         const candidates = queryDeep(
                             document,
                             'textarea, [contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"], [role="textbox"], input[type="text"]'
                         ).filter(function(el) {
+                            if (isSearchLike(el)) return false;
                             const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
                             return rect && rect.width > 80 && rect.height > 16;
                         });
@@ -6713,21 +6772,27 @@ object AntigravityConfig {
                     }
 
                     if (!target) {
-                        const cmd = { id: 'pr_' + Date.now(), text: text, autoSend: autoSend, requireIdleEmpty: false };
+                        const cmd = { id: cmdId, text: text, autoSend: autoSend, requireIdleEmpty: false };
                         let relayed = 0;
                         for (let i = 0; i < window.frames.length; i++) {
                             try { window.frames[i].postMessage({ __agyPromptCmd: cmd }, '*'); relayed++; } catch (_) {}
                         }
-                        return relayed > 0 ? "INJECTED_OK" : "NO_COMPOSER_FOUND";
+                        return relayed > 0 ? ("RELAYED:" + cmdId) : "NO_COMPOSER_FOUND";
                     }
 
                     if (typeof window.__agyRunPromptCommand === 'function') {
                         const directRes = window.__agyRunPromptCommand(
-                            { id: 'pr_' + Date.now(), text: text, autoSend: autoSend, requireIdleEmpty: false },
-                            null,
+                            { id: cmdId, text: text, autoSend: autoSend, requireIdleEmpty: false },
+                            function(status) {
+                                try {
+                                    if (window.AntigravityBridge && window.AntigravityBridge.onPromptCmdResult) {
+                                        window.AntigravityBridge.onPromptCmdResult(cmdId, String(status || ''));
+                                    }
+                                } catch (_) {}
+                            },
                             target
                         );
-                        return directRes || "NO_COMPOSER_FOUND";
+                        return directRes ? ("RELAYED:" + cmdId) : "NO_COMPOSER_FOUND";
                     }
 
                     const doc = target.ownerDocument || document;
@@ -6776,6 +6841,31 @@ object AntigravityConfig {
                         };
                         selectAllInTarget();
                         try { doc.execCommand('insertText', false, text); } catch (_) {}
+                        if (!hasExpected()) {
+                            try {
+                                if (typeof win.InputEvent === 'function') {
+                                    target.dispatchEvent(new win.InputEvent('beforeinput', {
+                                        bubbles: true,
+                                        cancelable: true,
+                                        inputType: 'insertText',
+                                        data: text
+                                    }));
+                                }
+                            } catch (_) {}
+                        }
+                        if (!hasExpected()) {
+                            try {
+                                if (typeof win.DataTransfer === 'function' && typeof win.ClipboardEvent === 'function') {
+                                    const dt = new win.DataTransfer();
+                                    dt.setData('text/plain', text);
+                                    target.dispatchEvent(new win.ClipboardEvent('paste', {
+                                        bubbles: true,
+                                        cancelable: true,
+                                        clipboardData: dt
+                                    }));
+                                }
+                            } catch (_) {}
+                        }
                     }
 
                     if (autoSend) {
@@ -6840,7 +6930,7 @@ object AntigravityConfig {
                         setTimeout(function() {
                             try {
                                 const cur = getTxt(target).toLowerCase();
-                                if (cur.length > 0 && cur.indexOf('ask anything') !== 0) {
+                                if (cur.length > 0 && cur.indexOf('ask anything') !== 0 && cur.indexOf('提问任何问题') !== 0) {
                                     target.focus();
                                     if (!clickScopedSend()) sendEnter();
                                 }

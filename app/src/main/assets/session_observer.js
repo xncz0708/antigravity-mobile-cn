@@ -2,7 +2,39 @@
   'use strict';
 
   var HOST = (window.location && window.location.hostname ? String(window.location.hostname) : '').toLowerCase();
-  if (HOST !== 'antigravity.google.com' && HOST !== 'antigravity.google' && !HOST.endsWith('.antigravity.google.com')) {
+  var IS_TOP = (function () {
+    try { return window.top === window; } catch (_) { return false; }
+  })();
+  var IS_AUTH_HOST = HOST === 'accounts.google.com' ||
+    HOST.endsWith('.accounts.google.com') ||
+    HOST === 'myaccount.google.com' ||
+    HOST === 'ogs.google.com' ||
+    HOST === 'accounts.youtube.com' ||
+    HOST.indexOf('recaptcha') !== -1;
+  if (IS_AUTH_HOST) {
+    return;
+  }
+  var IS_OFFICIAL_HOST = HOST === 'antigravity.google.com' ||
+    HOST === 'antigravity.google' ||
+    HOST.endsWith('.antigravity.google.com');
+
+  function isAllowedObserverFrame() {
+    if (IS_OFFICIAL_HOST) return true;
+    if (IS_TOP) return false;
+    try {
+      if (window.AntigravityBridge && typeof window.AntigravityBridge.isOfficialTopUrl === 'function') {
+        if (window.AntigravityBridge.isOfficialTopUrl()) return true;
+      }
+    } catch (_) {}
+    try {
+      var ref = (typeof document !== 'undefined' && document.referrer) ? String(document.referrer).toLowerCase() : '';
+      if (ref.indexOf('https://antigravity.google.com') === 0 || ref.indexOf('https://antigravity.google/') === 0) {
+        return true;
+      }
+    } catch (_) {}
+    return HOST === '' || HOST.endsWith('.googleusercontent.com') || HOST.endsWith('.usercontent.goog');
+  }
+  if (!isAllowedObserverFrame()) {
     return;
   }
 
@@ -429,7 +461,22 @@
     }
   } catch (_) {}
 
-  window.__agyUpdateObserverConfig = function (alertsEnabled, dangerHighlightEnabled) {
+  function broadcastObserverConfig(alertsEnabled, dangerHighlightEnabled) {
+    try {
+      if (typeof window === 'undefined' || !window.frames) return;
+      for (var i = 0; i < window.frames.length; i++) {
+        try {
+          window.frames[i].postMessage({
+            __agyObsCmd: 'setConfig',
+            alerts: !!alertsEnabled,
+            dangerHighlight: !!dangerHighlightEnabled
+          }, '*');
+        } catch (_) {}
+      }
+    } catch (_) {}
+  }
+
+  function applyObserverConfig(alertsEnabled, dangerHighlightEnabled) {
     cfg.alerts = !!alertsEnabled;
     cfg.dangerHighlight = !!dangerHighlightEnabled;
     window.__AGY_EVENT_ALERTS__ = cfg.alerts;
@@ -438,7 +485,21 @@
       clearAllHighlights();
     }
     sweepPage();
+  }
+
+  window.__agyUpdateObserverConfig = function (alertsEnabled, dangerHighlightEnabled) {
+    applyObserverConfig(alertsEnabled, dangerHighlightEnabled);
+    broadcastObserverConfig(alertsEnabled, dangerHighlightEnabled);
   };
+
+  window.addEventListener('message', function (ev) {
+    try {
+      var d = ev && ev.data;
+      if (!d || typeof d !== 'object' || d.__agyObsCmd !== 'setConfig') return;
+      applyObserverConfig(!!d.alerts, !!d.dangerHighlight);
+      broadcastObserverConfig(!!d.alerts, !!d.dangerHighlight);
+    } catch (_) {}
+  });
 
   attachRootObserver(document);
   if (document.body || document.documentElement) {

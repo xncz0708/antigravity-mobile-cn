@@ -4,7 +4,39 @@
     var HOST = (typeof window !== 'undefined' && window.location && window.location.hostname
         ? String(window.location.hostname)
         : '').toLowerCase();
-    if (HOST !== 'antigravity.google.com' && HOST !== 'antigravity.google' && !HOST.endsWith('.antigravity.google.com')) {
+    var IS_TOP = (function () {
+        try { return window.top === window; } catch (_) { return false; }
+    })();
+    var IS_AUTH_HOST = HOST === 'accounts.google.com' ||
+        HOST.endsWith('.accounts.google.com') ||
+        HOST === 'myaccount.google.com' ||
+        HOST === 'ogs.google.com' ||
+        HOST === 'accounts.youtube.com' ||
+        HOST.indexOf('recaptcha') !== -1;
+    if (IS_AUTH_HOST) {
+        return;
+    }
+    var IS_OFFICIAL_HOST = HOST === 'antigravity.google.com' ||
+        HOST === 'antigravity.google' ||
+        HOST.endsWith('.antigravity.google.com');
+
+    function isAllowedAntigravityFrame() {
+        if (IS_OFFICIAL_HOST) return true;
+        if (IS_TOP) return false;
+        try {
+            if (window.AntigravityBridge && typeof window.AntigravityBridge.isOfficialTopUrl === 'function') {
+                if (window.AntigravityBridge.isOfficialTopUrl()) return true;
+            }
+        } catch (_) {}
+        try {
+            var ref = (typeof document !== 'undefined' && document.referrer) ? String(document.referrer).toLowerCase() : '';
+            if (ref.indexOf('https://antigravity.google.com') === 0 || ref.indexOf('https://antigravity.google/') === 0) {
+                return true;
+            }
+        } catch (_) {}
+        return HOST === '' || HOST.endsWith('.googleusercontent.com') || HOST.endsWith('.usercontent.goog');
+    }
+    if (!isAllowedAntigravityFrame()) {
         return;
     }
 
@@ -95,15 +127,55 @@
     ]);
 
     var rawDictObj = null;
+    var rawDictJsonStr = '';
     var bridgeDictLoaded = false;
+    var lastDictReqAt = 0;
     var map = new Map();
     var lowerMap = new Map();
     var longEntries = [];
     var EXACT_DYNAMIC_CACHE = new Map();
 
+    var originalTextValues = new WeakMap();
+    var originalAttrValues = new WeakMap();
+    var createdAuxNodes = new WeakSet();
+    var translatedValues = new WeakMap();
+    var translatedAttrValues = new WeakMap();
+    var unchangedTextValues = new WeakMap();
+    var longMissCache = new WeakMap();
+    var originalParentTexts = new WeakMap();
+    var dfsParentTexts = new WeakMap();
+    var protectedPluginNames = new WeakMap();
+    var collapsedGaps = new WeakMap();
+    var edgeSpacedBase = new WeakMap();
+
+    function requestDictFromTopIfNeeded() {
+        if (bridgeDictLoaded || IS_TOP) return;
+        var now = Date.now();
+        if (now - lastDictReqAt < 1000) return;
+        lastDictReqAt = now;
+        try {
+            if (window.top && typeof window.top.postMessage === 'function') {
+                window.top.postMessage({ __agyZhCnDictReq: true }, '*');
+            }
+        } catch (_) {}
+    }
+
+    function applyRawDictJson(jsonStr) {
+        if (!jsonStr || typeof jsonStr !== 'string') return false;
+        try {
+            var parsed = JSON.parse(jsonStr);
+            if (parsed && typeof parsed === 'object' && Object.keys(parsed).length > 0) {
+                rawDictJsonStr = jsonStr;
+                rawDictObj = parsed;
+                bridgeDictLoaded = true;
+                return true;
+            }
+        } catch (_) {}
+        return false;
+    }
+
     function loadDictionaryFromBridge() {
         if (bridgeDictLoaded && rawDictObj !== null) return rawDictObj;
-        var loaded = null;
         try {
             var bridge = window.AntigravityBridge;
             if (bridge && typeof bridge.getZhCnDictChunkCount === 'function' && typeof bridge.getZhCnDictChunk === 'function') {
@@ -113,15 +185,11 @@
                     for (var i = 0; i < count; i++) {
                         parts[i] = bridge.getZhCnDictChunk(i) || '';
                     }
-                    var parsed = JSON.parse(parts.join(''));
-                    if (parsed && typeof parsed === 'object' && Object.keys(parsed).length > 0) {
-                        loaded = parsed;
-                        bridgeDictLoaded = true;
-                    }
+                    applyRawDictJson(parts.join(''));
                 }
             }
         } catch (_) {}
-        rawDictObj = loaded || rawDictObj || {};
+        rawDictObj = rawDictObj || {};
         return rawDictObj;
     }
 
@@ -130,6 +198,8 @@
         map = new Map();
         lowerMap = new Map();
         EXACT_DYNAMIC_CACHE.clear();
+        unchangedTextValues = new WeakMap();
+        longMissCache = new WeakMap();
 
         var extraKeys = Object.keys(WEB_REMOTE_EXTRAS);
         for (var i = 0; i < extraKeys.length; i++) {
@@ -176,19 +246,6 @@
     }
 
     buildDictionaries();
-
-    var originalTextValues = new WeakMap();
-    var originalAttrValues = new WeakMap();
-    var createdAuxNodes = new WeakSet();
-    var translatedValues = new WeakMap();
-    var translatedAttrValues = new WeakMap();
-    var unchangedTextValues = new WeakMap();
-    var longMissCache = new WeakMap();
-    var originalParentTexts = new WeakMap();
-    var dfsParentTexts = new WeakMap();
-    var protectedPluginNames = new WeakMap();
-    var collapsedGaps = new WeakMap();
-    var edgeSpacedBase = new WeakMap();
 
     var trackedTextNodes = new Set();
     var trackedAttrElements = new Set();
@@ -304,13 +361,21 @@
         return readBoundedText(p, 500, 32);
     }
 
-    // 关键：仅隔离具体的代码编辑器容器 (.monaco-editor/.cm-editor)，绝不能误杀外层 .monaco-workbench 或根部 [translate="no"]
-    var CODE_ISOLATION_SELECTOR = 'script, style, pre, code, .monaco-editor, .cm-editor, .cm-line, [contenteditable="true"], [contenteditable="plaintext-only"], [contenteditable=""], [data-lexical-editor], .terminal, .xterm, .code-line, .code-block, .line-content, [aria-label="File Viewer"], [aria-label="文件查看器"], [data-file-uri], [data-uri], [class*="diffEditor"], .token, .hljs, .prism, .diff-line, [class*="mtk"], .font-mono, [data-quotable-inline="true"], .context-scope-mention, [data-testid="file-title-name"], [data-testid="entity-pill"], [data-project-card="true"], [data-testid="conversation-row-sidebar"] span.truncate, [data-testid="conversation-row-history"] span.truncate, .notranslate, [data-no-translate="true"], .md-divider-spacing, .cursor-edit, [data-testid="user-input-step"] [data-quotable="true"], [data-testid="user-input-step"] .whitespace-pre-wrap, [data-testid="planner-response-text"], [data-testid="thinking-collapsible-trigger"] + div, [data-testid="thinking-collapsible-trigger"] ~ div, .msg-body, .sys-text, .node-label, .raw-meta .path, .o2-mauth, .hv-nm, .o2-wchip.bee > span:last-child, .o2-m[data-o2who]:not(.all) > span:last-child';
+    // 关键：仅隔离具体的代码编辑器容器 (.monaco-editor/.cm-editor)，绝不能误杀外层 .monaco-workbench、根部 [translate="no"] 或 Google 网页常见的根部 .notranslate
+    var CODE_ISOLATION_SELECTOR = 'script, style, pre, code, .monaco-editor, .cm-editor, .cm-line, [contenteditable="true"], [contenteditable="plaintext-only"], [contenteditable=""], [data-lexical-editor], .terminal, .xterm, .code-line, .code-block, .line-content, [aria-label="File Viewer"], [aria-label="文件查看器"], [data-file-uri], [data-uri], [class*="diffEditor"], .token, .hljs, .prism, .diff-line, [class*="mtk"], .font-mono, [data-quotable-inline="true"], .context-scope-mention, [data-testid="file-title-name"], [data-testid="entity-pill"], [data-project-card="true"], [data-testid="conversation-row-sidebar"] span.truncate, [data-testid="conversation-row-history"] span.truncate, [data-no-translate="true"], .md-divider-spacing, .cursor-edit, [data-testid="user-input-step"] [data-quotable="true"], [data-testid="user-input-step"] .whitespace-pre-wrap, [data-testid="planner-response-text"], [data-testid="thinking-collapsible-trigger"] + div, [data-testid="thinking-collapsible-trigger"] ~ div, .msg-body, .sys-text, .node-label, .raw-meta .path, .o2-mauth, .hv-nm, .o2-wchip.bee > span:last-child, .o2-m[data-o2who]:not(.all) > span:last-child';
     var HARD_CODE_ISOLATION_SELECTOR = 'script, style, pre, code, .monaco-editor, .cm-editor, .cm-line, [contenteditable="true"], [contenteditable="plaintext-only"], [contenteditable=""], [data-lexical-editor], .terminal, .xterm, .code-line, .line-content, [aria-label="File Viewer"], [aria-label="文件查看器"], [data-file-uri], [data-uri], [class*="diffEditor"], .token, .hljs, .prism, [class*="mtk"], [data-quotable-inline="true"], .context-scope-mention, [data-testid="file-title-name"], [data-testid="entity-pill"], [data-project-card="true"], [data-testid="conversation-row-sidebar"] span.truncate, [data-testid="conversation-row-history"] span.truncate, .cursor-edit, [data-testid="user-input-step"] [data-quotable="true"], [data-testid="user-input-step"] .whitespace-pre-wrap, [data-testid="planner-response-text"], .msg-body, .sys-text, .node-label, .raw-meta .path, .o2-mauth, .hv-nm, .o2-wchip.bee > span:last-child, .o2-m[data-o2who]:not(.all) > span:last-child';
     var RAW_CODE_ISOLATION_SELECTOR = 'script, style, pre, code, .monaco-editor, .cm-editor, .cm-line, [contenteditable="true"], [contenteditable="plaintext-only"], [contenteditable=""], [data-lexical-editor], .terminal, .xterm, .code-line, .line-content, [aria-label="File Viewer"], [aria-label="文件查看器"], [class*="diffEditor"], .token, .hljs, .prism, [class*="mtk"], [data-testid="planner-response-text"], [data-testid="user-input-step"], [data-testid="conversation-row-sidebar"], [data-testid="conversation-row-history"], .msg-body, .sys-text, .node-label';
     var TOOL_CODE_BOX_SELECTOR = 'pre, code, .code-block, .hljs, .prism, .code-line, .line-content, .cm-editor, .monaco-editor, .font-mono, .terminal, .xterm, [class*="language-"], [class*="mtk"]';
-    var ATTR_ONLY_HARD_BLOCK_SELECTOR = 'script, style, pre, code, .monaco-editor, .cm-editor, .terminal, .xterm, .notranslate, [data-no-translate="true"]';
+    var ATTR_ONLY_HARD_BLOCK_SELECTOR = 'script, style, pre, code, .monaco-editor, .cm-editor, .terminal, .xterm, [data-no-translate="true"]';
     var ICON_FONT_SELECTOR = '.google-symbols, .material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons';
+
+    function isLeafNotranslate(el) {
+        if (!el || el.nodeType !== 1 || !el.classList || !el.classList.contains('notranslate')) return false;
+        if (typeof document !== 'undefined' && (el === document.documentElement || el === document.body)) return false;
+        var id = el.id || '';
+        if (id === 'root' || id === 'app' || id === '__next') return false;
+        return typeof el.childElementCount === 'number' && el.childElementCount <= 6;
+    }
 
     var PERMISSION_PILL_LABELS = {
         'Request Review': '请求审查',
@@ -367,6 +432,7 @@
             }
             while (el) {
                 if (el.isContentEditable) return true;
+                if (isLeafNotranslate(el)) return true;
                 if (typeof el.closest === 'function' && el.closest(CODE_ISOLATION_SELECTOR)) {
                     return true;
                 }
@@ -383,6 +449,7 @@
         try {
             if (!el) return false;
             if (el.isContentEditable) return true;
+            if (isLeafNotranslate(el)) return true;
             var active = typeof document !== 'undefined' ? document.activeElement : null;
             if (active === el && (active.isContentEditable || active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || (active.getAttribute && active.getAttribute('data-lexical-editor') === 'true'))) {
                 return true;
@@ -1961,14 +2028,18 @@
 
     function getDiag() {
         return {
+            frame: IS_TOP ? 'top' : ('sub:' + (HOST || 'opaque')),
+            host: HOST || 'opaque',
             installed: true,
             enabled: enabled,
             dictCount: map.size,
+            bridgeOk: bridgeDictLoaded,
             translatedTexts: trackedTextNodes.size,
             translatedAttrs: trackedAttrElements.size,
             rootsObserved: observedRootCount,
             shadowHooked: shadowHooked,
             iframesBound: boundIframeCount,
+            childFrames: (typeof window !== 'undefined' && window.frames) ? window.frames.length : 0,
             lastScanMs: lastScanMs
         };
     }
@@ -2207,7 +2278,10 @@
 
     function scanFullPage() {
         if (!enabled || typeof document === 'undefined') return;
-        if (!bridgeDictLoaded) buildDictionaries();
+        if (!bridgeDictLoaded) {
+            buildDictionaries();
+            requestDictFromTopIfNeeded();
+        }
         var t0 = Date.now();
         var root = document.body || document.documentElement || document;
         if (root) {
@@ -2222,7 +2296,16 @@
         scheduleDiagReport();
     }
 
-    window.__agySetZhCnEnabled = function (nextEnabled) {
+    function broadcastToChildFrames(msg) {
+        try {
+            if (typeof window === 'undefined' || !window.frames) return;
+            for (var i = 0; i < window.frames.length; i++) {
+                try { window.frames[i].postMessage(msg, '*'); } catch (_) {}
+            }
+        } catch (_) {}
+    }
+
+    function applyEnabledLocal(nextEnabled) {
         var flag = !!nextEnabled;
         if (flag === enabled && flag === false) return;
         enabled = flag;
@@ -2238,13 +2321,52 @@
             if (!bridgeDictLoaded || map.size === 0) buildDictionaries();
             scanFullPage();
         }
+    }
+
+    window.__agySetZhCnEnabled = function (nextEnabled) {
+        var flag = !!nextEnabled;
+        applyEnabledLocal(flag);
+        broadcastToChildFrames({ __agyZhCnCmd: 'setEnabled', enabled: flag });
     };
 
     window.__agyRescanZhCn = function () {
-        if (!enabled) return;
-        if (!bridgeDictLoaded || map.size === 0) buildDictionaries();
-        scanFullPage();
+        if (enabled) {
+            if (!bridgeDictLoaded || map.size === 0) buildDictionaries();
+            scanFullPage();
+        }
+        broadcastToChildFrames({ __agyZhCnCmd: 'rescan', enabled: enabled });
     };
+
+    window.addEventListener('message', function (ev) {
+        try {
+            var d = ev && ev.data;
+            if (!d || typeof d !== 'object') return;
+            if (d.__agyZhCnCmd === 'setEnabled') {
+                applyEnabledLocal(!!d.enabled);
+                broadcastToChildFrames({ __agyZhCnCmd: 'setEnabled', enabled: !!d.enabled });
+            } else if (d.__agyZhCnCmd === 'rescan') {
+                if (typeof d.enabled === 'boolean' && d.enabled !== enabled) {
+                    applyEnabledLocal(d.enabled);
+                } else if (enabled) {
+                    if (!bridgeDictLoaded || map.size === 0) buildDictionaries();
+                    scanFullPage();
+                }
+                broadcastToChildFrames({ __agyZhCnCmd: 'rescan', enabled: enabled });
+            } else if (d.__agyZhCnDictReq && IS_TOP && ev.source && typeof ev.source.postMessage === 'function') {
+                if (!bridgeDictLoaded) buildDictionaries();
+                if (rawDictJsonStr) {
+                    ev.source.postMessage({ __agyZhCnDictRes: rawDictJsonStr }, '*');
+                }
+            } else if (d.__agyZhCnDictRes && typeof d.__agyZhCnDictRes === 'string' && !bridgeDictLoaded) {
+                if (applyRawDictJson(d.__agyZhCnDictRes)) {
+                    buildDictionaries();
+                    if (enabled) scanFullPage();
+                }
+            }
+        } catch (_) {}
+    });
+
+    requestDictFromTopIfNeeded();
 
     window.__agyZhCnGetDiag = getDiag;
 

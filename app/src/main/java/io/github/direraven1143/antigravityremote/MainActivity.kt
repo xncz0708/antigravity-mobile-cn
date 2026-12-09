@@ -183,6 +183,7 @@ import java.net.URL
 import java.net.URLEncoder
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -230,10 +231,18 @@ data class PendingChatNavigation(
     val requestId: Long
 )
 
+private data class PendingPromptDispatch(
+    val prompt: String,
+    val clipTitle: String,
+    val successMsg: String,
+    val fallbackMsg: String,
+    val markCompactConv: ConversationUsage?
+)
+
 class MainActivity : FragmentActivity() {
 
     private var webViewRef: WebView? = null
-    private var docStartScriptHandler: ScriptHandler? = null
+    private var docStartScriptHandlers: List<ScriptHandler> = emptyList()
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
     private var cameraPhotoUri: Uri? = null
     private var cameraPhotoFile: File? = null
@@ -890,11 +899,11 @@ class MainActivity : FragmentActivity() {
                                 stopKeepAliveHeartbeat()
                             }
                         },
-                        onWebViewCreated = { wv, scriptHandler ->
+                        onWebViewCreated = { wv, scriptHandlers ->
                             webViewRef = wv
-                            docStartScriptHandler = scriptHandler
-                            // Reference handler explicitly so R8 retains addDocumentStartJavaScript
-                            docStartScriptHandler?.hashCode()
+                            docStartScriptHandlers = scriptHandlers
+                            // Reference handlers explicitly so R8 retains addDocumentStartJavaScript
+                            docStartScriptHandlers.forEach { it.hashCode() }
                         },
                         onWebViewDestroyed = { wv ->
                             teardownWebView(wv)
@@ -1248,8 +1257,10 @@ class MainActivity : FragmentActivity() {
     private fun teardownWebView(wv: WebView?) {
         if (wv == null) return
         if (webViewRef === wv) {
-            runCatching { docStartScriptHandler?.remove() }
-            docStartScriptHandler = null
+            docStartScriptHandlers.forEach { handler ->
+                runCatching { handler.remove() }
+            }
+            docStartScriptHandlers = emptyList()
             webViewRef = null
         }
         runCatching { wv.removeJavascriptInterface("AntigravityBridge") }
@@ -1795,7 +1806,7 @@ fun AntigravityRemoteScreen(
     onBumpWebViewGeneration: () -> Unit,
     keepAliveSynced: Boolean,
     onKeepAliveChanged: (Boolean) -> Unit,
-    onWebViewCreated: (WebView, ScriptHandler?) -> Unit,
+    onWebViewCreated: (WebView, List<ScriptHandler>) -> Unit,
     onWebViewDestroyed: (WebView) -> Unit,
     onShowFileChooser: (ValueCallback<Array<Uri>>, WebChromeClient.FileChooserParams?) -> Boolean,
     onWebPermissionRequest: (PermissionRequest) -> Unit,
@@ -2020,7 +2031,11 @@ fun AntigravityRemoteScreen(
     val latestOnRemoteReadyConfirmed by rememberUpdatedState(onRemoteReadyConfirmed)
     val latestOnPageNavigationStarted by rememberUpdatedState(onPageNavigationStarted)
     val latestOnAgentEvent by rememberUpdatedState(onAgentEvent)
+    var docStartDiag by remember { mutableStateOf("unregistered") }
+    val zhCnDiagByFrame = remember { LinkedHashMap<String, String>() }
     var latestZhCnDiag by remember { mutableStateOf("unreported") }
+    val latestTopUrlRef = remember { AtomicReference(initialUrl) }
+    val pendingPromptDispatches = remember { LinkedHashMap<String, PendingPromptDispatch>() }
     val showReconnectingMask = false
     val latestDownloadedApkFile by rememberUpdatedState(downloadedApkFile)
     val latestAwaitingInstallPermission by rememberUpdatedState(awaitingInstallPermission)
@@ -2226,20 +2241,98 @@ fun AntigravityRemoteScreen(
         }
     }
 
+    fun completePromptDispatch(cmdId: String, status: String) {
+        val pending = pendingPromptDispatches.remove(cmdId) ?: return
+        if (status == "INJECTED_OK") {
+            val conv = pending.markCompactConv
+            if (conv != null && conv.conversationId.isNotBlank()) {
+                markConvCompactedAndPersist(
+                    conv.conversationId,
+                    System.currentTimeMillis(),
+                    conv.generationCount,
+                    conv.estimatedContextTokens
+                )
+            }
+            if (pending.successMsg.isNotBlank()) {
+                Toast.makeText(context, pending.successMsg, Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText(pending.clipTitle, pending.prompt))
+            Toast.makeText(context, pending.fallbackMsg, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun dispatchPromptToWebView(
+        prompt: String,
+        autoSubmit: Boolean,
+        clipTitle: String,
+        successMsg: String,
+        fallbackMsg: String,
+        delayMs: Long = 0L,
+        markCompactConv: ConversationUsage? = null
+    ) {
+        val wv = webViewInstance
+        if (wv == null) {
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText(clipTitle, prompt))
+            Toast.makeText(context, fallbackMsg, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val runDispatch = {
+            if (webViewInstance === wv) {
+                wv.requestFocus()
+                val cmdId = "pr_${System.currentTimeMillis()}_${(1000..9999).random()}"
+                val script = AntigravityConfig.buildPromptInjectionScript(
+                    textToInsert = prompt,
+                    autoSend = autoSubmit,
+                    commandId = cmdId
+                )
+                pendingPromptDispatches[cmdId] = PendingPromptDispatch(
+                    prompt = prompt,
+                    clipTitle = clipTitle,
+                    successMsg = successMsg,
+                    fallbackMsg = fallbackMsg,
+                    markCompactConv = markCompactConv
+                )
+                wv.evaluateJavascript(script) { result ->
+                    val clean = result?.trim()?.trim('"') ?: ""
+                    when {
+                        clean == "INJECTED_OK" || clean.contains("INJECTED_OK") -> {
+                            completePromptDispatch(cmdId, "INJECTED_OK")
+                        }
+                        clean.startsWith("RELAYED:") -> {
+                            wv.postDelayed({
+                                if (pendingPromptDispatches.containsKey(cmdId)) {
+                                    completePromptDispatch(cmdId, "TIMEOUT")
+                                }
+                            }, 1_400L)
+                        }
+                        else -> {
+                            completePromptDispatch(cmdId, clean.ifBlank { "NO_COMPOSER_FOUND" })
+                        }
+                    }
+                }
+            }
+        }
+        if (delayMs > 0L) {
+            wv.postDelayed(runDispatch, delayMs)
+        } else {
+            runDispatch()
+        }
+    }
+
     LaunchedEffect(sharedPrompt, webViewInstance, isLoading) {
         val prompt = sharedPrompt
         val wv = webViewInstance
         if (!prompt.isNullOrBlank() && wv != null && !isLoading) {
-            val script = AntigravityConfig.buildPromptInjectionScript(prompt, autoSend = false)
-            wv.evaluateJavascript(script) { result ->
-                if (result != null && result.contains("INJECTED_OK")) {
-                    Toast.makeText(context, "已将分享文本填入输入框", Toast.LENGTH_SHORT).show()
-                } else {
-                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    clipboard.setPrimaryClip(ClipData.newPlainText("Shared Prompt", prompt))
-                    Toast.makeText(context, "已复制分享文本，请在输入框粘贴", Toast.LENGTH_LONG).show()
-                }
-            }
+            dispatchPromptToWebView(
+                prompt = prompt,
+                autoSubmit = false,
+                clipTitle = "Shared Prompt",
+                successMsg = "已将分享文本填入输入框",
+                fallbackMsg = "已复制分享文本，请在输入框粘贴"
+            )
             onConsumeSharedPrompt()
         }
     }
@@ -2714,7 +2807,7 @@ fun AntigravityRemoteScreen(
                                             prefs.setChineseUiEnabled(next)
                                             webViewInstance?.let { wv ->
                                                 val script = if (next) {
-                                                    ChineseLocalizationLoader.buildInjectionScript(context, true)
+                                                    "if (window.__agyZhCnInstalled) { ${ChineseLocalizationLoader.buildToggleScript(true)} } else { ${ChineseLocalizationLoader.buildInjectionScript(context, true)} }"
                                                 } else {
                                                     ChineseLocalizationLoader.buildToggleScript(false)
                                                 }
@@ -2727,6 +2820,23 @@ fun AntigravityRemoteScreen(
                                                 if (next) "已开启中文界面汉化" else "已切换回英文原版界面",
                                                 Toast.LENGTH_SHORT
                                             ).show()
+                                        }
+                                    )
+
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text("管理快捷常用语")
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Filled.KeyboardCommandKey,
+                                                contentDescription = null,
+                                                tint = cs.primary
+                                            )
+                                        },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            showPhraseManagerDialog = true
                                         }
                                     )
 
@@ -3204,27 +3314,13 @@ fun AntigravityRemoteScreen(
                                 selected = false,
                                 onClick = {
                                     view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                    val script = AntigravityConfig.buildPromptInjectionScript(
-                                        phrase.prompt,
-                                        phrase.autoSubmit
+                                    dispatchPromptToWebView(
+                                        prompt = phrase.prompt,
+                                        autoSubmit = phrase.autoSubmit,
+                                        clipTitle = "Quick Phrase",
+                                        successMsg = if (phrase.autoSubmit) "已发送：${phrase.label}" else "已填入：${phrase.label}",
+                                        fallbackMsg = "已复制「${phrase.label}」，请点输入框粘贴"
                                     )
-                                    webViewInstance?.evaluateJavascript(script) { result ->
-                                        if (result != null && result.contains("INJECTED_OK")) {
-                                            Toast.makeText(
-                                                context,
-                                                if (phrase.autoSubmit) "已发送：${phrase.label}" else "已填入：${phrase.label}",
-                                                Toast.LENGTH_SHORT
-                                            ).show()
-                                        } else {
-                                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                            clipboard.setPrimaryClip(ClipData.newPlainText("Quick Phrase", phrase.prompt))
-                                            Toast.makeText(
-                                                context,
-                                                "已复制「${phrase.label}」，请点输入框粘贴",
-                                                Toast.LENGTH_SHORT
-                                            ).show()
-                                        }
-                                    }
                                 },
                                 label = {
                                     Text(
@@ -3250,35 +3346,20 @@ fun AntigravityRemoteScreen(
                                 selected = false,
                                 onClick = {
                                     view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                    val script = AntigravityConfig.buildPromptInjectionScript(
-                                        cmd.command,
-                                        cmd.autoSubmit
-                                    )
-                                    webViewInstance?.evaluateJavascript(script) { result ->
-                                        if (result != null && result.contains("INJECTED_OK")) {
-                                            if (cmd.autoSubmit && cmd.command.trim().equals("/compact", ignoreCase = true)) {
-                                                val activeNow = latestUsageState.activeConversation
-                                                if (activeNow != null && activeNow.conversationId.isNotBlank()) {
-                                                    markConvCompactedAndPersist(
-                                                        activeNow.conversationId,
-                                                        System.currentTimeMillis(),
-                                                        activeNow.generationCount,
-                                                        activeNow.estimatedContextTokens
-                                                    )
-                                                }
-                                            }
-                                            val prefix = if (cmd.autoSubmit) "已发送 " else "已填入 "
-                                            Toast.makeText(context, "$prefix${cmd.label}", Toast.LENGTH_SHORT).show()
-                                        } else {
-                                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                            clipboard.setPrimaryClip(ClipData.newPlainText("Slash Command", cmd.command))
-                                            Toast.makeText(
-                                                context,
-                                                "已复制「${cmd.command}」，请点输入框粘贴",
-                                                Toast.LENGTH_SHORT
-                                            ).show()
-                                        }
+                                    val compactTarget = if (cmd.autoSubmit && cmd.command.trim().equals("/compact", ignoreCase = true)) {
+                                        latestUsageState.activeConversation
+                                    } else {
+                                        null
                                     }
+                                    val prefix = if (cmd.autoSubmit) "已发送 " else "已填入 "
+                                    dispatchPromptToWebView(
+                                        prompt = cmd.command,
+                                        autoSubmit = cmd.autoSubmit,
+                                        clipTitle = "Slash Command",
+                                        successMsg = "$prefix${cmd.label}",
+                                        fallbackMsg = "已复制「${cmd.command}」，请点输入框粘贴",
+                                        markCompactConv = compactTarget
+                                    )
                                 },
                                 label = {
                                     Text(
@@ -3459,49 +3540,56 @@ fun AntigravityRemoteScreen(
                             }
                         }
 
-                        val docStartScript = buildString {
-                            append(AntigravityConfig.buildDocumentStartScript(cleanWebRtcMode))
-                            val zhDocStart = ChineseLocalizationLoader.buildDocumentStartScript(ctx)
-                            if (zhDocStart.isNotBlank()) {
-                                append("\n;\n")
-                                append(zhDocStart)
-                            }
-                            val obsDocStart = SessionObserverLoader.buildDocumentStartScript(ctx)
-                            if (obsDocStart.isNotBlank()) {
-                                append("\n;\n")
-                                append(obsDocStart)
-                            }
-                        }
-                        val scriptHandler: ScriptHandler? = if (
+                        // 拆分注册 3 个独立的 document-start 脚本，避免合并后逼近 Android Binder 1MB 上限；
+                        // 放开 setOf("*") 以覆盖 antigravity.google.com/r/... 内嵌的跨域/沙箱 iframe，
+                        // 安全隔离由各脚本首行域名白名单 + AntigravityBridge.isOfficialTopUrl() 强制把关（严格排除 accounts.google.com 等登录页）。
+                        val allOriginRules = setOf("*")
+                        val nativeScriptHandler: ScriptHandler? = if (
                             WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
                         ) {
-                            try {
+                            runCatching {
                                 WebViewCompat.addDocumentStartJavaScript(
                                     webView,
-                                    docStartScript,
-                                    setOf(
-                                        "https://antigravity.google.com",
-                                        "https://*.antigravity.google.com",
-                                        "https://antigravity.google"
-                                    )
+                                    AntigravityConfig.buildDocumentStartScript(cleanWebRtcMode),
+                                    allOriginRules
                                 )
-                            } catch (_: Exception) {
-                                try {
-                                    WebViewCompat.addDocumentStartJavaScript(
-                                        webView,
-                                        docStartScript,
-                                        setOf(
-                                            "https://antigravity.google.com",
-                                            "https://antigravity.google"
-                                        )
-                                    )
-                                } catch (_: Exception) {
-                                    null
-                                }
-                            }
+                            }.getOrNull()
                         } else {
                             null
                         }
+                        val zhDocStartBody = ChineseLocalizationLoader.buildDocumentStartScript(ctx)
+                        val zhScriptHandler: ScriptHandler? = if (
+                            zhDocStartBody.isNotBlank() &&
+                            WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
+                        ) {
+                            runCatching {
+                                WebViewCompat.addDocumentStartJavaScript(
+                                    webView,
+                                    zhDocStartBody,
+                                    allOriginRules
+                                )
+                            }.getOrNull()
+                        } else {
+                            null
+                        }
+                        val obsDocStartBody = SessionObserverLoader.buildDocumentStartScript(ctx)
+                        val obsScriptHandler: ScriptHandler? = if (
+                            obsDocStartBody.isNotBlank() &&
+                            WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
+                        ) {
+                            runCatching {
+                                WebViewCompat.addDocumentStartJavaScript(
+                                    webView,
+                                    obsDocStartBody,
+                                    allOriginRules
+                                )
+                            }.getOrNull()
+                        } else {
+                            null
+                        }
+                        val scriptHandlers = listOfNotNull(nativeScriptHandler, zhScriptHandler, obsScriptHandler)
+                        val scriptHandler: ScriptHandler? = nativeScriptHandler
+                        docStartDiag = "native:${nativeScriptHandler != null},zh:${zhScriptHandler != null},obs:${obsScriptHandler != null}"
 
                         var lastDispatchedBlobUrl = ""
                         var lastDispatchedBlobAtMs = 0L
@@ -3592,6 +3680,7 @@ fun AntigravityRemoteScreen(
                                 if (url.startsWith("https://", ignoreCase = true) ||
                                     url.startsWith("http://", ignoreCase = true)
                                 ) {
+                                    latestTopUrlRef.set(url)
                                     webView.post {
                                         if (webViewInstance === webView) {
                                             currentUrl = url
@@ -3711,6 +3800,15 @@ fun AntigravityRemoteScreen(
                             }
 
                             @JavascriptInterface
+                            fun isOfficialTopUrl(): Boolean {
+                                val topUrl = latestTopUrlRef.get().orEmpty()
+                                val h = runCatching { Uri.parse(topUrl).host?.lowercase() }.getOrNull() ?: ""
+                                return h == AccountSessionGuard.PORTAL_HOST ||
+                                    h == "antigravity.google" ||
+                                    h.endsWith(".antigravity.google.com")
+                            }
+
+                            @JavascriptInterface
                             fun isChineseUiEnabled(): Boolean = prefs.isChineseUiEnabled()
 
                             @JavascriptInterface
@@ -3722,8 +3820,19 @@ fun AntigravityRemoteScreen(
                             @JavascriptInterface
                             fun onZhCnDiag(diagJson: String) {
                                 val sanitized = diagJson.take(512)
+                                val frameKey = runCatching {
+                                    org.json.JSONObject(sanitized).optString("frame", "unknown").ifBlank { "unknown" }
+                                }.getOrDefault("unknown")
                                 webView.post {
-                                    latestZhCnDiag = sanitized
+                                    zhCnDiagByFrame[frameKey] = sanitized
+                                    latestZhCnDiag = zhCnDiagByFrame.entries.joinToString(" | ") { "${it.key}=${it.value}" }
+                                }
+                            }
+
+                            @JavascriptInterface
+                            fun onPromptCmdResult(cmdId: String, status: String) {
+                                webView.post {
+                                    completePromptDispatch(cmdId, status)
                                 }
                             }
 
@@ -3888,8 +3997,13 @@ fun AntigravityRemoteScreen(
                                 ChineseLocalizationLoader.buildToggleScript(false)
                             }
                             if (zhScript.isNotBlank()) {
+                                val runExisting = if (zhEnabledNow) {
+                                    ChineseLocalizationLoader.buildToggleScript(true)
+                                } else {
+                                    ChineseLocalizationLoader.buildToggleScript(false)
+                                }
                                 targetView.evaluateJavascript(
-                                    "if (window.__agyZhCnInstalled) { ${ChineseLocalizationLoader.buildRescanScript(zhEnabledNow)} } else { $zhScript }",
+                                    "if (window.__agyZhCnInstalled) { $runExisting } else { $zhScript }",
                                     null
                                 )
                             }
@@ -3924,6 +4038,7 @@ fun AntigravityRemoteScreen(
                                 webToolbarMounted = false
                                 latestOnPageNavigationStarted()
                                 if (!url.isNullOrBlank()) {
+                                    latestTopUrlRef.set(url)
                                     currentUrl = url
                                 }
                                 canGoBack = view?.canGoBack() == true
@@ -3933,6 +4048,7 @@ fun AntigravityRemoteScreen(
                             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                                 super.doUpdateVisitedHistory(view, url, isReload)
                                 if (!url.isNullOrBlank()) {
+                                    latestTopUrlRef.set(url)
                                     currentUrl = url
                                 }
                                 canGoBack = view?.canGoBack() == true
@@ -3944,6 +4060,7 @@ fun AntigravityRemoteScreen(
                                 super.onPageFinished(view, url)
                                 isLoading = false
                                 if (!url.isNullOrBlank()) {
+                                    latestTopUrlRef.set(url)
                                     currentUrl = url
                                 }
                                 canGoBack = view?.canGoBack() == true
@@ -4137,9 +4254,10 @@ fun AntigravityRemoteScreen(
                             }
                         }
 
+                        latestTopUrlRef.set(loadTarget)
                         webView.loadUrl(loadTarget)
                         webViewInstance = webView
-                        onWebViewCreated(webView, scriptHandler)
+                        onWebViewCreated(webView, scriptHandlers)
                         webView
                     },
                     onRelease = { wv ->
@@ -4416,30 +4534,24 @@ fun AntigravityRemoteScreen(
                 Button(
                     onClick = {
                         val toSend = customPromptText.trim()
-                        if (toSend.isNotEmpty()) {
-                            val script = AntigravityConfig.buildPromptInjectionScript(toSend, autoSend = true)
-                            webViewInstance?.evaluateJavascript(script) { result ->
-                                if (result != null && result.contains("INJECTED_OK")) {
-                                    if (toSend.equals("/compact", ignoreCase = true)) {
-                                        val activeNow = latestUsageState.activeConversation
-                                        if (activeNow != null && activeNow.conversationId.isNotBlank()) {
-                                            markConvCompactedAndPersist(
-                                                activeNow.conversationId,
-                                                System.currentTimeMillis(),
-                                                activeNow.generationCount,
-                                                activeNow.estimatedContextTokens
-                                            )
-                                        }
-                                    }
-                                } else {
-                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    clipboard.setPrimaryClip(ClipData.newPlainText("Prompt", toSend))
-                                    Toast.makeText(context, "已复制到剪贴板，请点输入框粘贴", Toast.LENGTH_SHORT).show()
-                                }
-                            }
-                            customPromptText = ""
-                        }
+                        customPromptText = ""
                         showCustomPromptDialog = false
+                        if (toSend.isNotEmpty()) {
+                            val compactTarget = if (toSend.equals("/compact", ignoreCase = true)) {
+                                latestUsageState.activeConversation
+                            } else {
+                                null
+                            }
+                            dispatchPromptToWebView(
+                                prompt = toSend,
+                                autoSubmit = true,
+                                clipTitle = "Prompt",
+                                successMsg = "已发送指令",
+                                fallbackMsg = "已复制到剪贴板，请点输入框粘贴",
+                                delayMs = 150L,
+                                markCompactConv = compactTarget
+                            )
+                        }
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = cs.primary,
@@ -4987,23 +5099,15 @@ fun AntigravityRemoteScreen(
             onCompactChat = {
                 showUsageSheet = false
                 val activeBeforeManual = usageState.activeConversation
-                webViewInstance?.evaluateJavascript(
-                    AntigravityConfig.buildPromptInjectionScript("/compact", autoSend = true)
-                ) { result ->
-                    if (result != null && result.contains("INJECTED_OK")) {
-                        if (activeBeforeManual != null && activeBeforeManual.conversationId.isNotBlank()) {
-                            markConvCompactedAndPersist(
-                                activeBeforeManual.conversationId,
-                                System.currentTimeMillis(),
-                                activeBeforeManual.generationCount,
-                                activeBeforeManual.estimatedContextTokens
-                            )
-                        }
-                        Toast.makeText(context, "已发送 /compact 压缩指令", Toast.LENGTH_SHORT).show()
-                    } else {
-                        Toast.makeText(context, "请先进入一个对话页面再执行 /compact", Toast.LENGTH_SHORT).show()
-                    }
-                }
+                dispatchPromptToWebView(
+                    prompt = "/compact",
+                    autoSubmit = true,
+                    clipTitle = "Slash Command",
+                    successMsg = "已发送 /compact 压缩指令",
+                    fallbackMsg = "请先进入一个对话页面再执行 /compact",
+                    delayMs = 150L,
+                    markCompactConv = activeBeforeManual
+                )
             },
             onSelectConversation = { convId ->
                 showUsageSheet = false
@@ -5039,6 +5143,7 @@ fun AntigravityRemoteScreen(
                     appendLine("autoCompact=enabled:$autoCompactEnabled, thresh:$autoCompactThreshold, status:$lastAutoCompactStatus, liveCtx:${active != null && active.conversationId in liveContextConvIds}, lockedConvs:${autoCompactLedger.size}, activeLocked:$activeLocked")
                     appendLine("autoReload=$autoReloadDiag")
                     appendLine("startup=$startupDiag, hostPicker=$hostPickerDiag, savedRemote:${AntigravityConfig.isRemoteInstanceUrl(prefs.getLastVisitedUrl())}, ready:$remoteSessionReady, mask:$showReconnectingMask, cleanRtc:$cleanWebRtcMode")
+                    appendLine("docStart=$docStartDiag")
                     appendLine("zhCnDiag=$latestZhCnDiag")
                     appendLine("url=$currentUrl")
                     if (usageState.quotaBuckets.isNotEmpty()) {
