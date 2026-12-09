@@ -21,7 +21,17 @@ object ChineseLocalizationLoader {
         return "window.__AGY_ZH_CN_ENABLED__ = $enabled;\n$body"
     }
 
+    fun buildDocumentStartScript(context: Context): String {
+        val body = loadScript(context)
+        if (body.isBlank()) return ""
+        return "try { delete window.__AGY_ZH_CN_ENABLED__; } catch (_) { window.__AGY_ZH_CN_ENABLED__ = undefined; }\n$body"
+    }
+
     fun buildToggleScript(enabled: Boolean): String {
         return "window.__AGY_ZH_CN_ENABLED__ = $enabled; if (typeof window.__agySetZhCnEnabled === 'function') { window.__agySetZhCnEnabled($enabled); }"
+    }
+
+    fun buildRescanScript(enabled: Boolean): String {
+        return "window.__AGY_ZH_CN_ENABLED__ = $enabled; if (typeof window.__agyRescanZhCn === 'function') { window.__agyRescanZhCn(); }"
     }
 }

@@ -31,6 +31,12 @@ object SessionObserverLoader {
             body
     }
 
+    fun buildDocumentStartScript(context: Context): String {
+        val body = loadScript(context)
+        if (body.isBlank()) return ""
+        return "try { delete window.__AGY_EVENT_ALERTS__; delete window.__AGY_DANGER_HIGHLIGHT__; } catch (_) {}\n$body"
+    }
+
     fun buildConfigUpdateScript(
         alertsEnabled: Boolean,
         dangerHighlightEnabled: Boolean

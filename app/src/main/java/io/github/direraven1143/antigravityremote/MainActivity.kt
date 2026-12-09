@@ -3458,7 +3458,19 @@ fun AntigravityRemoteScreen(
                             }
                         }
 
-                        val docStartScript = AntigravityConfig.buildDocumentStartScript(cleanWebRtcMode)
+                        val docStartScript = buildString {
+                            append(AntigravityConfig.buildDocumentStartScript(cleanWebRtcMode))
+                            val zhDocStart = ChineseLocalizationLoader.buildDocumentStartScript(ctx)
+                            if (zhDocStart.isNotBlank()) {
+                                append("\n;\n")
+                                append(zhDocStart)
+                            }
+                            val obsDocStart = SessionObserverLoader.buildDocumentStartScript(ctx)
+                            if (obsDocStart.isNotBlank()) {
+                                append("\n;\n")
+                                append(obsDocStart)
+                            }
+                        }
                         val scriptHandler: ScriptHandler? = if (
                             WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
                         ) {
@@ -3468,6 +3480,7 @@ fun AntigravityRemoteScreen(
                                     docStartScript,
                                     setOf(
                                         "https://antigravity.google.com",
+                                        "https://*.antigravity.google.com",
                                         "https://antigravity.google"
                                     )
                                 )
@@ -3684,6 +3697,15 @@ fun AntigravityRemoteScreen(
                                     latestOnAgentEvent(eventType, message)
                                 }
                             }
+
+                            @JavascriptInterface
+                            fun isChineseUiEnabled(): Boolean = prefs.isChineseUiEnabled()
+
+                            @JavascriptInterface
+                            fun areBackgroundAlertsEnabled(): Boolean = prefs.isBackgroundAlertsEnabled()
+
+                            @JavascriptInterface
+                            fun isDangerHighlightEnabled(): Boolean = prefs.isDangerHighlightEnabled()
                         }
                         webView.addJavascriptInterface(bridge, "AntigravityBridge")
 
@@ -3808,6 +3830,65 @@ fun AntigravityRemoteScreen(
                             }
                         }
 
+                        fun injectOfficialPageEnhancements(targetView: WebView?, targetUrl: String?) {
+                            if (targetView == null) return
+                            val parsedUri = runCatching { Uri.parse(targetUrl ?: "") }.getOrNull()
+                            val host = parsedUri?.host?.lowercase() ?: ""
+                            val isOfficialHost = host == AccountSessionGuard.PORTAL_HOST ||
+                                host == "antigravity.google" ||
+                                host.endsWith(".antigravity.google.com")
+                            if (!isOfficialHost) return
+
+                            if (host == AccountSessionGuard.PORTAL_HOST) {
+                                val path = parsedUri?.path.orEmpty()
+                                val resolvedIdx = AccountSessionGuard.extractAccountIndex(targetUrl)
+                                val isResolvedPortal = resolvedIdx != null ||
+                                    (path.length > 1 &&
+                                        !path.startsWith("/oauth") &&
+                                        !path.startsWith("/continue") &&
+                                        !path.startsWith("/signin"))
+                                if (isResolvedPortal) {
+                                    pendingAccountSwitch = false
+                                }
+                                val lockedIdx = prefs.getLockedAccountIndex() ?: resolvedIdx ?: 0
+                                lockedAccountIndexState = lockedIdx
+                                targetView.evaluateJavascript(AccountSessionGuard.buildSessionLockJs(lockedIdx), null)
+                            }
+
+                            val zhEnabledNow = prefs.isChineseUiEnabled()
+                            val zhScript = if (zhEnabledNow) {
+                                ChineseLocalizationLoader.buildInjectionScript(ctx, true)
+                            } else {
+                                ChineseLocalizationLoader.buildToggleScript(false)
+                            }
+                            if (zhScript.isNotBlank()) {
+                                targetView.evaluateJavascript(zhScript, null)
+                            }
+                            if (zhEnabledNow) {
+                                val rescanDelays = longArrayOf(400L, 1_500L, 3_500L)
+                                for (delayMs in rescanDelays) {
+                                    targetView.postDelayed({
+                                        if (webViewInstance === targetView && prefs.isChineseUiEnabled()) {
+                                            targetView.evaluateJavascript(ChineseLocalizationLoader.buildRescanScript(true), null)
+                                        }
+                                    }, delayMs)
+                                }
+                            }
+
+                            val alertsNow = prefs.isBackgroundAlertsEnabled()
+                            val dangerNow = prefs.isDangerHighlightEnabled()
+                            if (alertsNow || dangerNow) {
+                                val obsScript = SessionObserverLoader.buildInjectionScript(
+                                    ctx,
+                                    alertsEnabled = alertsNow,
+                                    dangerHighlightEnabled = dangerNow
+                                )
+                                if (obsScript.isNotBlank()) {
+                                    targetView.evaluateJavascript(obsScript, null)
+                                }
+                            }
+                        }
+
                         webView.webViewClient = object : WebViewClient() {
                             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                                 super.onPageStarted(view, url, favicon)
@@ -3818,6 +3899,16 @@ fun AntigravityRemoteScreen(
                                 }
                                 canGoBack = view?.canGoBack() == true
                                 canGoForward = view?.canGoForward() == true
+                            }
+
+                            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                                super.doUpdateVisitedHistory(view, url, isReload)
+                                if (!url.isNullOrBlank()) {
+                                    currentUrl = url
+                                }
+                                canGoBack = view?.canGoBack() == true
+                                canGoForward = view?.canGoForward() == true
+                                injectOfficialPageEnhancements(view, url)
                             }
 
                             override fun onPageFinished(view: WebView?, url: String?) {
@@ -3900,41 +3991,7 @@ fun AntigravityRemoteScreen(
                                         )
                                     }
                                 }, 1800L)
-                                val finishedUri = runCatching { Uri.parse(url ?: "") }.getOrNull()
-                                val finishedHost = finishedUri?.host?.lowercase() ?: ""
-                                if (finishedHost == AccountSessionGuard.PORTAL_HOST || finishedHost == "antigravity.google") {
-                                    if (finishedHost == AccountSessionGuard.PORTAL_HOST) {
-                                        val finishedPath = finishedUri?.path.orEmpty()
-                                        val resolvedIdx = AccountSessionGuard.extractAccountIndex(url)
-                                        val isResolvedPortal = resolvedIdx != null ||
-                                            (finishedPath.length > 1 &&
-                                                !finishedPath.startsWith("/oauth") &&
-                                                !finishedPath.startsWith("/continue") &&
-                                                !finishedPath.startsWith("/signin"))
-                                        if (isResolvedPortal) {
-                                            pendingAccountSwitch = false
-                                        }
-                                        val lockedIdx = prefs.getLockedAccountIndex() ?: resolvedIdx ?: 0
-                                        lockedAccountIndexState = lockedIdx
-                                        view?.evaluateJavascript(AccountSessionGuard.buildSessionLockJs(lockedIdx), null)
-                                    }
-                                    if (chineseUiEnabled) {
-                                        val zhScript = ChineseLocalizationLoader.buildInjectionScript(ctx, true)
-                                        if (zhScript.isNotBlank()) {
-                                            view?.evaluateJavascript(zhScript, null)
-                                        }
-                                    }
-                                    if (backgroundAlertsEnabled || dangerHighlightEnabled) {
-                                        val obsScript = SessionObserverLoader.buildInjectionScript(
-                                            ctx,
-                                            alertsEnabled = backgroundAlertsEnabled,
-                                            dangerHighlightEnabled = dangerHighlightEnabled
-                                        )
-                                        if (obsScript.isNotBlank()) {
-                                            view?.evaluateJavascript(obsScript, null)
-                                        }
-                                    }
-                                }
+                                injectOfficialPageEnhancements(view, url)
                                 CookieManager.getInstance().flush()
                             }
 

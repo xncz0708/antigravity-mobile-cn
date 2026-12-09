@@ -53,9 +53,34 @@ class FusedFeaturesTest {
         assertTrue(zhOff.contains("window.__AGY_ZH_CN_ENABLED__ = false"))
         assertTrue(zhOff.contains("window.__agySetZhCnEnabled(false)"))
 
+        val zhRescan = ChineseLocalizationLoader.buildRescanScript(true)
+        assertTrue(zhRescan.contains("window.__AGY_ZH_CN_ENABLED__ = true"))
+        assertTrue(zhRescan.contains("window.__agyRescanZhCn()"))
+
         val obs = SessionObserverLoader.buildConfigUpdateScript(alertsEnabled = true, dangerHighlightEnabled = false)
         assertTrue(obs.contains("window.__AGY_EVENT_ALERTS__ = true"))
         assertTrue(obs.contains("window.__AGY_DANGER_HIGHLIGHT__ = false"))
         assertTrue(obs.contains("window.__agyUpdateObserverConfig(true, false)"))
+    }
+
+    @Test
+    fun assetScriptsIncludeShadowDomAndSubdomainSupport() {
+        val candidates = listOf(
+            java.io.File("src/main/assets"),
+            java.io.File("app/src/main/assets")
+        )
+        val assetsDir = candidates.firstOrNull { it.isDirectory }
+        if (assetsDir != null) {
+            val zh = java.io.File(assetsDir, "zh_cn.js").readText()
+            assertTrue(zh.contains("attachShadow"))
+            assertTrue(zh.contains("contentDocument"))
+            assertTrue(zh.contains(".antigravity.google.com"))
+            assertTrue(zh.contains("aria-placeholder"))
+
+            val obs = java.io.File(assetsDir, "session_observer.js").readText()
+            assertTrue(obs.contains("attachShadow"))
+            assertTrue(obs.contains("contentDocument"))
+            assertTrue(obs.contains(".antigravity.google.com"))
+        }
     }
 }
