@@ -25,6 +25,7 @@ class ImageUploadOptimizerTest {
     fun sanitizesFilenamesAndProducesUniqueJpgOutputs() {
         assertEquals("屏幕截图_01", ImageUploadOptimizer.sanitizeBaseName("屏幕截图/01.png"))
         assertEquals("image", ImageUploadOptimizer.sanitizeBaseName("..."))
+        assertEquals("image", ImageUploadOptimizer.sanitizeBaseName("   "))
 
         val first = ImageUploadOptimizer.buildUniqueOutputFilename("photo.heic", index = 0, timestampMs = 1000L, seq = 1)
         val second = ImageUploadOptimizer.buildUniqueOutputFilename("photo.heic", index = 0, timestampMs = 1000L, seq = 2)

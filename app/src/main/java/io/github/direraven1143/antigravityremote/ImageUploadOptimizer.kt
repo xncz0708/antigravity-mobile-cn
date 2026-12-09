@@ -33,11 +33,11 @@ object ImageUploadOptimizer {
     }
 
     internal fun sanitizeBaseName(displayName: String?): String {
-        return (displayName ?: "")
+        val cleaned = (displayName ?: "")
             .substringBeforeLast('.')
             .replace(Regex("""[^\w\-\u4e00-\u9fa5]"""), "_")
             .take(48)
-            .ifBlank { "image" }
+        return if (cleaned.isBlank() || cleaned.all { it == '_' }) "image" else cleaned
     }
 
     internal fun buildUniqueOutputFilename(
