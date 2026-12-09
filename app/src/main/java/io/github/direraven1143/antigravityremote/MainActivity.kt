@@ -236,7 +236,7 @@ private data class PendingPromptDispatch(
     val clipTitle: String,
     val successMsg: String,
     val fallbackMsg: String,
-    val markCompactConv: ConversationUsage?
+    val markCompactConv: ConversationUsageSnapshot?
 )
 
 class MainActivity : FragmentActivity() {
@@ -2270,7 +2270,7 @@ fun AntigravityRemoteScreen(
         successMsg: String,
         fallbackMsg: String,
         delayMs: Long = 0L,
-        markCompactConv: ConversationUsage? = null
+        markCompactConv: ConversationUsageSnapshot? = null
     ) {
         val wv = webViewInstance
         if (wv == null) {
