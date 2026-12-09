@@ -102,6 +102,11 @@ object CacheMaintenance {
             File(cacheDir, ImageUploadOptimizer.CACHE_SUBDIR),
             nowMs = nowMs
         )
+        deleted += AppUpdater.cleanupOtaCacheDir(
+            otaDir = File(cacheDir, AppUpdater.OTA_CACHE_SUBDIR),
+            maxAgeMs = AppUpdater.OTA_FILE_MAX_AGE_MS,
+            nowMs = nowMs
+        )
         return deleted
     }
 

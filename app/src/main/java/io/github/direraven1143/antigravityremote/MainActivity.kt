@@ -105,6 +105,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Warning
@@ -146,6 +147,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -183,6 +185,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private val AntigravityDarkColorScheme = darkColorScheme(
@@ -1859,6 +1862,68 @@ fun AntigravityRemoteScreen(
     var showAccountSwitcherDialog by remember { mutableStateOf(false) }
     var showPhraseManagerDialog by remember { mutableStateOf(false) }
     var pendingAccountSwitch by remember { mutableStateOf(false) }
+
+    val coroutineScope = rememberCoroutineScope()
+    val mainLooperHandler = remember { Handler(Looper.getMainLooper()) }
+    val installedVersion = remember { AppUpdater.getInstalledVersion(context) }
+    var autoCheckUpdatesEnabled by remember { mutableStateOf(prefs.isAutoCheckUpdatesEnabled()) }
+    var availableUpdateRelease by remember { mutableStateOf<UpdateReleaseInfo?>(null) }
+    var showUpdateDialog by remember { mutableStateOf(false) }
+    var isCheckingUpdate by remember { mutableStateOf(false) }
+    var updateStatusText by remember { mutableStateOf<String?>(null) }
+    var updateErrorText by remember { mutableStateOf<String?>(null) }
+    var isDownloadingApk by remember { mutableStateOf(false) }
+    var downloadProgress by remember { mutableStateOf(0L to 0L) }
+    var downloadedApkFile by remember { mutableStateOf<File?>(null) }
+    var awaitingInstallPermission by remember { mutableStateOf(false) }
+
+    val triggerManualUpdateCheck: (Boolean) -> Unit = { openDialogImmediately ->
+        if (!isCheckingUpdate) {
+            isCheckingUpdate = true
+            updateErrorText = null
+            if (openDialogImmediately) {
+                updateStatusText = "正在从 GitHub Release 获取最新版本信息..."
+                showUpdateDialog = true
+            }
+            coroutineScope.launch {
+                val res = withContext(Dispatchers.IO) {
+                    AppUpdater.checkForUpdate(installedVersion)
+                }
+                prefs.setLastUpdateCheckAtMs(System.currentTimeMillis())
+                isCheckingUpdate = false
+                when (res) {
+                    is UpdateCheckResult.UpdateAvailable -> {
+                        availableUpdateRelease = res.release
+                        updateStatusText = "发现可用新版本 v${res.release.versionName}"
+                        val skipped = prefs.getSkippedUpdateVersionCode()
+                        if (openDialogImmediately || (res.release.versionCode > 0L && res.release.versionCode != skipped)) {
+                            showUpdateDialog = true
+                        }
+                    }
+                    is UpdateCheckResult.UpToDate -> {
+                        availableUpdateRelease = null
+                        updateStatusText = "当前已是最新版本（v${installedVersion.versionName}）"
+                    }
+                    is UpdateCheckResult.Error -> {
+                        updateErrorText = res.message
+                        updateStatusText = null
+                    }
+                }
+            }
+        } else if (openDialogImmediately) {
+            showUpdateDialog = true
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (prefs.isAutoCheckUpdatesEnabled()) {
+            val elapsed = System.currentTimeMillis() - prefs.getLastUpdateCheckAtMs()
+            if (elapsed >= AppUpdater.AUTO_CHECK_INTERVAL_MS || prefs.getLastUpdateCheckAtMs() == 0L) {
+                delay(2_200L)
+                triggerManualUpdateCheck(false)
+            }
+        }
+    }
     var showQuickBar by remember { mutableStateOf(prefs.isQuickBarVisible()) }
     var immersiveMode by remember { mutableStateOf(prefs.isImmersiveMode()) }
     var webToolbarMounted by remember { mutableStateOf(false) }
@@ -1956,12 +2021,24 @@ fun AntigravityRemoteScreen(
     val latestOnPageNavigationStarted by rememberUpdatedState(onPageNavigationStarted)
     val latestOnAgentEvent by rememberUpdatedState(onAgentEvent)
     val showReconnectingMask = false
+    val latestDownloadedApkFile by rememberUpdatedState(downloadedApkFile)
+    val latestAwaitingInstallPermission by rememberUpdatedState(awaitingInstallPermission)
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, prefs) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) {
                 prefs.setCachedUsageJson(UsageStatsParser.toCacheJson(latestUsageState))
                 prefs.setAutoCompactLedger(latestAutoCompactLedger)
+            } else if (event == Lifecycle.Event.ON_RESUME) {
+                val apk = latestDownloadedApkFile
+                if (latestAwaitingInstallPermission && apk != null && apk.exists() && AppUpdater.canInstallPackages(context)) {
+                    awaitingInstallPermission = false
+                    runCatching {
+                        context.startActivity(AppUpdater.buildInstallApkIntent(context, apk))
+                    }.onFailure { err ->
+                        Toast.makeText(context, "调起系统安装器失败：${err.message}", Toast.LENGTH_SHORT).show()
+                    }
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -2816,6 +2893,31 @@ fun AntigravityRemoteScreen(
                                         onClick = {
                                             showOverflowMenu = false
                                             openBatteryOptimizationSettings(context)
+                                        }
+                                    )
+
+                                    HorizontalDivider()
+
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                if (availableUpdateRelease != null) {
+                                                    "检查应用更新（发现 v${availableUpdateRelease!!.versionName}）"
+                                                } else {
+                                                    "检查应用更新（v${installedVersion.versionName}）"
+                                                }
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Filled.SystemUpdate,
+                                                contentDescription = null,
+                                                tint = if (availableUpdateRelease != null) cs.primary else cs.onSurface
+                                            )
+                                        },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            triggerManualUpdateCheck(true)
                                         }
                                     )
 
@@ -4525,6 +4627,251 @@ fun AntigravityRemoteScreen(
             confirmButton = {
                 TextButton(onClick = { showAccountSwitcherDialog = false }) {
                     Text("关闭")
+                }
+            }
+        )
+    }
+
+    if (showUpdateDialog) {
+        val release = availableUpdateRelease
+        val (dlBytes, totalBytes) = downloadProgress
+        val progressFraction = if (totalBytes > 0L) (dlBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+        AlertDialog(
+            onDismissRequest = {
+                if (!isDownloadingApk) {
+                    showUpdateDialog = false
+                }
+            },
+            title = {
+                Text(
+                    if (release != null) "发现新版本 v${release.versionName}" else "应用更新检查",
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        "当前已安装版本：v${installedVersion.versionName}（构建号 ${installedVersion.versionCode}）",
+                        fontSize = 12.sp,
+                        color = cs.onSurfaceVariant
+                    )
+                    if (isCheckingUpdate) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Text("正在查询 GitHub Release 最新版本...", fontSize = 13.sp)
+                        }
+                    }
+                    if (!updateErrorText.isNullOrBlank()) {
+                        Text(
+                            updateErrorText!!,
+                            fontSize = 12.sp,
+                            color = AgyDanger
+                        )
+                    } else if (!updateStatusText.isNullOrBlank() && release == null && !isCheckingUpdate) {
+                        Text(
+                            updateStatusText!!,
+                            fontSize = 13.sp,
+                            color = AgyEmeraldOnline,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+
+                    if (release != null) {
+                        val sizeText = if (release.sizeBytes > 0L) {
+                            " · 包体 ${CacheMaintenance.formatCacheSize(release.sizeBytes)}"
+                        } else {
+                            ""
+                        }
+                        Text(
+                            "最新版本：v${release.versionName}" +
+                                (if (release.versionCode > 0L) "（构建号 ${release.versionCode}）" else "") +
+                                sizeText,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = cs.primary
+                        )
+                        val shaPreview = AppUpdater.normalizeSha256(release.sha256)
+                        Text(
+                            if (shaPreview != null) {
+                                "SHA-256 校验：${shaPreview.take(12)}...${shaPreview.takeLast(8)}（安装前强校验）"
+                            } else {
+                                "提示：当前 Release 未附带 SHA-256 摘要，请点击下方按钮前往 GitHub 页面手动确认下载。"
+                            },
+                            fontSize = 11.sp,
+                            color = cs.onSurfaceVariant
+                        )
+                        if (release.notes.isNotBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = cs.surfaceVariant.copy(alpha = 0.6f)
+                            ) {
+                                Text(
+                                    release.notes,
+                                    modifier = Modifier.padding(10.dp),
+                                    fontSize = 12.sp,
+                                    color = cs.onSurface
+                                )
+                            }
+                        }
+                    }
+
+                    if (isDownloadingApk) {
+                        LinearProgressIndicator(
+                            progress = { if (totalBytes > 0L) progressFraction else 0f },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            if (totalBytes > 0L) {
+                                "正在下载并校验：${CacheMaintenance.formatCacheSize(dlBytes)} / ${CacheMaintenance.formatCacheSize(totalBytes)} (${(progressFraction * 100).toInt()}%)"
+                            } else {
+                                "正在下载：${CacheMaintenance.formatCacheSize(dlBytes)}..."
+                            },
+                            fontSize = 12.sp,
+                            color = cs.onSurfaceVariant
+                        )
+                    } else if (downloadedApkFile != null && downloadedApkFile!!.exists()) {
+                        Text(
+                            "安装包已下载并通过 SHA-256 完整性校验，可直接调起系统安装。",
+                            fontSize = 12.sp,
+                            color = AgyEmeraldOnline
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                val next = !autoCheckUpdatesEnabled
+                                autoCheckUpdatesEnabled = next
+                                prefs.setAutoCheckUpdatesEnabled(next)
+                            },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = autoCheckUpdatesEnabled,
+                            onCheckedChange = { checked ->
+                                autoCheckUpdatesEnabled = checked
+                                prefs.setAutoCheckUpdatesEnabled(checked)
+                            }
+                        )
+                        Text("启动时自动检查 GitHub 更新（每 6 小时）", fontSize = 12.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                val readyApk = downloadedApkFile
+                when {
+                    readyApk != null && readyApk.exists() && !isDownloadingApk -> {
+                        Button(
+                            onClick = {
+                                if (AppUpdater.canInstallPackages(context)) {
+                                    showUpdateDialog = false
+                                    runCatching {
+                                        context.startActivity(AppUpdater.buildInstallApkIntent(context, readyApk))
+                                    }.onFailure { err ->
+                                        Toast.makeText(context, "无法启动安装器：${err.message}", Toast.LENGTH_SHORT).show()
+                                    }
+                                } else {
+                                    awaitingInstallPermission = true
+                                    Toast.makeText(context, "请开启“允许安装未知应用”后返回自动继续安装", Toast.LENGTH_LONG).show()
+                                    runCatching {
+                                        context.startActivity(AppUpdater.buildUnknownSourcesSettingsIntent(context))
+                                    }.onFailure {
+                                        awaitingInstallPermission = false
+                                    }
+                                }
+                            }
+                        ) {
+                            Text(if (AppUpdater.canInstallPackages(context)) "立即安装" else "授权并安装")
+                        }
+                    }
+                    release != null && !isDownloadingApk && AppUpdater.normalizeSha256(release.sha256) != null -> {
+                        Button(
+                            onClick = {
+                                isDownloadingApk = true
+                                updateErrorText = null
+                                downloadProgress = 0L to release.sizeBytes
+                                coroutineScope.launch {
+                                    val dlRes = withContext(Dispatchers.IO) {
+                                        AppUpdater.downloadAndVerifyApk(context, release) { read, total ->
+                                            mainLooperHandler.post {
+                                                downloadProgress = read to total
+                                            }
+                                        }
+                                    }
+                                    isDownloadingApk = false
+                                    when (dlRes) {
+                                        is OtaDownloadResult.ReadyToInstall -> {
+                                            downloadedApkFile = dlRes.apkFile
+                                            if (AppUpdater.canInstallPackages(context)) {
+                                                showUpdateDialog = false
+                                                runCatching {
+                                                    context.startActivity(AppUpdater.buildInstallApkIntent(context, dlRes.apkFile))
+                                                }.onFailure { err ->
+                                                    Toast.makeText(context, "无法启动安装器：${err.message}", Toast.LENGTH_SHORT).show()
+                                                }
+                                            } else {
+                                                awaitingInstallPermission = true
+                                                Toast.makeText(context, "已下载并通过校验，请开启“允许安装来自此来源的应用”", Toast.LENGTH_LONG).show()
+                                                runCatching {
+                                                    context.startActivity(AppUpdater.buildUnknownSourcesSettingsIntent(context))
+                                                }
+                                            }
+                                        }
+                                        is OtaDownloadResult.Error -> {
+                                            updateErrorText = dlRes.message
+                                        }
+                                    }
+                                }
+                            }
+                        ) {
+                            Text("下载并更新")
+                        }
+                    }
+                    else -> {
+                        Button(
+                            enabled = !isCheckingUpdate && !isDownloadingApk,
+                            onClick = { triggerManualUpdateCheck(true) }
+                        ) {
+                            Text("重新检查")
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (release != null && !isDownloadingApk) {
+                        TextButton(
+                            onClick = {
+                                openInBrowser(context, release.releasePageUrl)
+                            }
+                        ) {
+                            Text("浏览器打开")
+                        }
+                        if (release.versionCode > 0L) {
+                            TextButton(
+                                onClick = {
+                                    prefs.setSkippedUpdateVersionCode(release.versionCode)
+                                    showUpdateDialog = false
+                                }
+                            ) {
+                                Text("忽略此版")
+                            }
+                        }
+                    }
+                    TextButton(
+                        enabled = !isDownloadingApk,
+                        onClick = { showUpdateDialog = false }
+                    ) {
+                        Text("关闭")
+                    }
                 }
             }
         )

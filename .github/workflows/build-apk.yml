@@ -5,6 +5,9 @@ on:
     branches: [ "main" ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -33,6 +36,7 @@ jobs:
         run: gradle testDebugUnitTest --no-daemon --stacktrace
 
       - name: Build Signed Release APK (or Debug fallback)
+        id: build_apk
         env:
           KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           STORE_PW: ${{ secrets.RELEASE_STORE_PASSWORD }}
@@ -51,14 +55,63 @@ jobs:
             } > keystore.properties
             gradle assembleRelease --no-daemon --stacktrace
             cp app/build/outputs/apk/release/app-release.apk dist/Antigravity-Mobile-CN-release.apk
+            echo "signed_release=true" >> "$GITHUB_OUTPUT"
           else
             gradle assembleDebug --no-daemon --stacktrace
             cp app/build/outputs/apk/debug/app-debug.apk dist/Antigravity-Mobile-CN-debug.apk
+            echo "signed_release=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Cleanup Signing Material
         if: always()
         run: rm -f release.p12 keystore.properties
+
+      - name: Generate OTA Manifest & Publish GitHub Release
+        if: steps.build_apk.outputs.signed_release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO_SLUG: ${{ github.repository }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+        run: |
+          APK_PATH="dist/Antigravity-Mobile-CN-release.apk"
+          VER_CODE=$(grep -E 'versionCode\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*=\s*([0-9]+).*/\1/')
+          VER_NAME=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*=\s*"([^"]+)".*/\1/')
+          TAG_NAME="v${VER_NAME}"
+          APK_SHA256=$(sha256sum "$APK_PATH" | awk '{print $1}')
+          APK_SIZE=$(stat -c%s "$APK_PATH")
+          APK_URL="https://github.com/${REPO_SLUG}/releases/download/${TAG_NAME}/Antigravity-Mobile-CN-release.apk"
+          RELEASE_URL="https://github.com/${REPO_SLUG}/releases/tag/${TAG_NAME}"
+
+          python3 - "$VER_CODE" "$VER_NAME" "$APK_SHA256" "$APK_SIZE" "$APK_URL" "$RELEASE_URL" "$COMMIT_MSG" << 'PYEOF'
+          import json, pathlib, sys
+          ver_code, ver_name, sha256, size_bytes, apk_url, release_url, commit_msg = sys.argv[1:8]
+          notes = (commit_msg or f"Antigravity 中文版 v{ver_name}").strip()
+          dist = pathlib.Path("dist")
+          (dist / "version.json").write_text(json.dumps({
+              "versionCode": int(ver_code),
+              "versionName": ver_name,
+              "sha256": sha256,
+              "sizeBytes": int(size_bytes),
+              "apkUrl": apk_url,
+              "releasePageUrl": release_url,
+              "notes": notes
+          }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+          (dist / "release_notes.md").write_text(
+              f"Antigravity 中文版 v{ver_name}（构建号 {ver_code}）\n\n"
+              f"SHA-256: `{sha256}`\n\n"
+              f"更新说明：\n{notes}\n",
+              encoding="utf-8"
+          )
+          PYEOF
+
+          cat dist/version.json
+
+          if gh release view "$TAG_NAME" --repo "$REPO_SLUG" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" "$APK_PATH" dist/version.json --repo "$REPO_SLUG" --clobber
+            gh release edit "$TAG_NAME" --repo "$REPO_SLUG" --title "Antigravity 中文版 ${TAG_NAME}" -F dist/release_notes.md
+          else
+            gh release create "$TAG_NAME" "$APK_PATH" dist/version.json --repo "$REPO_SLUG" --target "${{ github.sha }}" --title "Antigravity 中文版 ${TAG_NAME}" -F dist/release_notes.md
+          fi
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4

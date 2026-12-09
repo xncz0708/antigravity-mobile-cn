@@ -207,6 +207,24 @@ class AppPreferences(context: Context) {
         prefs.edit().putString(KEY_ACCOUNT_ALIASES_JSON, CustomQuickPhrases.encodeAccountAliases(aliases)).apply()
     }
 
+    fun isAutoCheckUpdatesEnabled(): Boolean = prefs.getBoolean(KEY_AUTO_CHECK_UPDATES_ENABLED, true)
+
+    fun setAutoCheckUpdatesEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_CHECK_UPDATES_ENABLED, enabled).apply()
+    }
+
+    fun getLastUpdateCheckAtMs(): Long = prefs.getLong(KEY_LAST_UPDATE_CHECK_AT_MS, 0L)
+
+    fun setLastUpdateCheckAtMs(timestampMs: Long) {
+        prefs.edit().putLong(KEY_LAST_UPDATE_CHECK_AT_MS, timestampMs).apply()
+    }
+
+    fun getSkippedUpdateVersionCode(): Long = prefs.getLong(KEY_SKIPPED_UPDATE_VERSION_CODE, 0L)
+
+    fun setSkippedUpdateVersionCode(versionCode: Long) {
+        prefs.edit().putLong(KEY_SKIPPED_UPDATE_VERSION_CODE, versionCode).apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "antigravity_remote_prefs"
         private const val KEY_IMMERSIVE_MODE = "immersive_mode_v2"
@@ -236,5 +254,8 @@ class AppPreferences(context: Context) {
         private const val KEY_PRIVACY_SCREEN_SECURE = "privacy_screen_secure_v1"
         private const val KEY_CUSTOM_QUICK_PHRASES_JSON = "custom_quick_phrases_v1"
         private const val KEY_ACCOUNT_ALIASES_JSON = "account_aliases_v1"
+        private const val KEY_AUTO_CHECK_UPDATES_ENABLED = "auto_check_updates_enabled_v1"
+        private const val KEY_LAST_UPDATE_CHECK_AT_MS = "last_update_check_at_ms_v1"
+        private const val KEY_SKIPPED_UPDATE_VERSION_CODE = "skipped_update_version_code_v1"
     }
 }
