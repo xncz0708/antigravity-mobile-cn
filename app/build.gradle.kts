@@ -20,14 +20,14 @@ android {
         applicationId = "com.antigravity.mobile.cn"
         minSdk = 26
         targetSdk = 34
-        versionCode = 72
-        versionName = "1.5.0-cn"
+        versionCode = 73
+        versionName = "1.5.1-cn"
     }
 
     if (keystorePropsFile.exists()) {
         signingConfigs {
             create("release") {
-                storeFile = file(keystoreProps.getProperty("storeFile"))
+                storeFile = rootProject.file(keystoreProps.getProperty("storeFile"))
                 storePassword = keystoreProps.getProperty("storePassword")
                 keyAlias = keystoreProps.getProperty("keyAlias")
                 keyPassword = keystoreProps.getProperty("keyPassword")

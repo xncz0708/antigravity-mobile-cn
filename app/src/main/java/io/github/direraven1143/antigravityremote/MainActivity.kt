@@ -70,10 +70,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -82,10 +84,12 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DataUsage
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
@@ -94,19 +98,24 @@ import androidx.compose.material.icons.filled.KeyboardCommandKey
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PhotoSizeSelectLarge
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -792,6 +801,7 @@ class MainActivity : FragmentActivity() {
         if (prefs.isBiometricLockEnabled() && BiometricLockManager.canAuthenticate(this)) {
             isAppLockedState.value = true
         }
+        updatePrivacyScreenFlag(prefs.isPrivacyScreenSecureEnabled())
 
         val initialKeepAlive = prefs.isKeepAliveEnabled()
         keepAliveEnabledState.value = initialKeepAlive
@@ -799,12 +809,21 @@ class MainActivity : FragmentActivity() {
             requestNotificationPermissionIfNeeded()
             ConnectionKeepAliveService.start(this)
             startKeepAliveHeartbeat()
-        } else if (ConnectionKeepAliveService.isRunning) {
-            ConnectionKeepAliveService.stop(this)
+        } else {
+            if (ConnectionKeepAliveService.isRunning) {
+                ConnectionKeepAliveService.stop(this)
+            }
+            if (prefs.isBackgroundAlertsEnabled()) {
+                requestNotificationPermissionIfNeeded()
+            }
         }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                if (isAppLockedState.value) {
+                    moveTaskToBack(true)
+                    return
+                }
                 val wv = webViewRef
                 val maskUp = AntigravityConfig.shouldMaskRemoteRecoveryOverlay(
                     currentUrl = wv?.url ?: savedRemoteUrlState.value,
@@ -885,6 +904,21 @@ class MainActivity : FragmentActivity() {
                         },
                         onToggleKeepScreenOn = { keepOn ->
                             updateKeepScreenOnFlag(keepOn)
+                        },
+                        onTogglePrivacySecure = { secure ->
+                            updatePrivacyScreenFlag(secure)
+                        },
+                        onRequestNotificationPermission = {
+                            requestNotificationPermissionIfNeeded()
+                        },
+                        onAgentEvent = { eventType, message ->
+                            SessionAlertNotifier.notifyEvent(
+                                context = this@MainActivity,
+                                eventType = eventType,
+                                rawMessage = message,
+                                isAppInForeground = isActivityResumed,
+                                alertsEnabled = prefs.isBackgroundAlertsEnabled()
+                            )
                         },
                         onActiveUrlChanged = { url ->
                             if (AntigravityConfig.isRemoteInstanceUrl(url)) {
@@ -1714,6 +1748,14 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    private fun updatePrivacyScreenFlag(secure: Boolean) {
+        if (secure) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
+
     companion object {
         fun prewarmUrl(url: String?) {
             if (url.isNullOrBlank()) return
@@ -1755,6 +1797,9 @@ fun AntigravityRemoteScreen(
     onShowFileChooser: (ValueCallback<Array<Uri>>, WebChromeClient.FileChooserParams?) -> Boolean,
     onWebPermissionRequest: (PermissionRequest) -> Unit,
     onToggleKeepScreenOn: (Boolean) -> Unit,
+    onTogglePrivacySecure: (Boolean) -> Unit,
+    onRequestNotificationPermission: () -> Unit,
+    onAgentEvent: (String, String) -> Unit,
     onActiveUrlChanged: (String) -> Unit,
     onPageNavigationStarted: () -> Unit,
     onHostPickerPageLoaded: (WebView) -> Unit,
@@ -1805,6 +1850,14 @@ fun AntigravityRemoteScreen(
     var chineseUiEnabled by remember { mutableStateOf(prefs.isChineseUiEnabled()) }
     var imageCompressionEnabled by remember { mutableStateOf(prefs.isImageCompressionEnabled()) }
     var biometricLockEnabled by remember { mutableStateOf(prefs.isBiometricLockEnabled()) }
+    var backgroundAlertsEnabled by remember { mutableStateOf(prefs.isBackgroundAlertsEnabled()) }
+    var dangerHighlightEnabled by remember { mutableStateOf(prefs.isDangerHighlightEnabled()) }
+    var privacySecureEnabled by remember { mutableStateOf(prefs.isPrivacyScreenSecureEnabled()) }
+    var customPhrases by remember { mutableStateOf(prefs.getCustomQuickPhrases()) }
+    var accountAliases by remember { mutableStateOf(prefs.getAccountAliases()) }
+    var lockedAccountIndexState by remember { mutableIntStateOf(prefs.getLockedAccountIndex() ?: 0) }
+    var showAccountSwitcherDialog by remember { mutableStateOf(false) }
+    var showPhraseManagerDialog by remember { mutableStateOf(false) }
     var pendingAccountSwitch by remember { mutableStateOf(false) }
     var showQuickBar by remember { mutableStateOf(prefs.isQuickBarVisible()) }
     var immersiveMode by remember { mutableStateOf(prefs.isImmersiveMode()) }
@@ -1849,6 +1902,10 @@ fun AntigravityRemoteScreen(
 
     LaunchedEffect(keepScreenOn) {
         onToggleKeepScreenOn(keepScreenOn)
+    }
+
+    LaunchedEffect(privacySecureEnabled) {
+        onTogglePrivacySecure(privacySecureEnabled)
     }
 
     LaunchedEffect(currentUrl) {
@@ -1897,6 +1954,7 @@ fun AntigravityRemoteScreen(
     val latestOnDisconnectCardStateChanged by rememberUpdatedState(onDisconnectCardStateChanged)
     val latestOnRemoteReadyConfirmed by rememberUpdatedState(onRemoteReadyConfirmed)
     val latestOnPageNavigationStarted by rememberUpdatedState(onPageNavigationStarted)
+    val latestOnAgentEvent by rememberUpdatedState(onAgentEvent)
     val showReconnectingMask = false
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, prefs) {
@@ -2097,11 +2155,11 @@ fun AntigravityRemoteScreen(
             val script = AntigravityConfig.buildPromptInjectionScript(prompt, autoSend = false)
             wv.evaluateJavascript(script) { result ->
                 if (result != null && result.contains("INJECTED_OK")) {
-                    Toast.makeText(context, "Shared text inserted into composer", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "已将分享文本填入输入框", Toast.LENGTH_SHORT).show()
                 } else {
                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     clipboard.setPrimaryClip(ClipData.newPlainText("Shared Prompt", prompt))
-                    Toast.makeText(context, "Copied shared text to clipboard — paste in chat", Toast.LENGTH_LONG).show()
+                    Toast.makeText(context, "已复制分享文本，请在输入框粘贴", Toast.LENGTH_LONG).show()
                 }
             }
             onConsumeSharedPrompt()
@@ -2296,7 +2354,7 @@ fun AntigravityRemoteScreen(
                                     onDismissRequest = { showOverflowMenu = false }
                                 ) {
                                     DropdownMenuItem(
-                                        text = { Text("Antigravity Home") },
+                                        text = { Text("Antigravity 首页") },
                                         leadingIcon = {
                                             Icon(Icons.Filled.Home, contentDescription = null)
                                         },
@@ -2310,7 +2368,7 @@ fun AntigravityRemoteScreen(
 
                                     if (canGoForward) {
                                         DropdownMenuItem(
-                                            text = { Text("Forward") },
+                                            text = { Text("前进") },
                                             leadingIcon = {
                                                 Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null)
                                             },
@@ -2322,7 +2380,7 @@ fun AntigravityRemoteScreen(
                                     }
 
                                     DropdownMenuItem(
-                                        text = { Text("Force Reconnect") },
+                                        text = { Text("强制重连") },
                                         leadingIcon = {
                                             Icon(Icons.Filled.Sync, contentDescription = null, tint = cs.primary)
                                         },
@@ -2330,19 +2388,19 @@ fun AntigravityRemoteScreen(
                                             showOverflowMenu = false
                                             connectionError = null
                                             onForceReconnect()
-                                            Toast.makeText(context, "Reconnecting session...", Toast.LENGTH_SHORT).show()
+                                            Toast.makeText(context, "正在重连会话…", Toast.LENGTH_SHORT).show()
                                         }
                                     )
 
                                     DropdownMenuItem(
-                                        text = { Text("Reset WebView") },
+                                        text = { Text("重置 WebView") },
                                         leadingIcon = {
                                             Icon(Icons.Filled.Refresh, contentDescription = null, tint = AgyAmberWarn)
                                         },
                                         onClick = {
                                             showOverflowMenu = false
                                             connectionError = null
-                                            Toast.makeText(context, "Resetting WebView...", Toast.LENGTH_SHORT).show()
+                                            Toast.makeText(context, "正在重置 WebView…", Toast.LENGTH_SHORT).show()
                                             onRestartAppProcess()
                                         }
                                     )
@@ -2351,9 +2409,9 @@ fun AntigravityRemoteScreen(
                                         text = {
                                             Text(
                                                 if (cleanWebRtcMode) {
-                                                    "Clean WebRTC Mode: ON"
+                                                    "纯净 WebRTC 模式：开"
                                                 } else {
-                                                    "Clean WebRTC Mode: OFF"
+                                                    "纯净 WebRTC 模式：关"
                                                 }
                                             )
                                         },
@@ -2371,7 +2429,7 @@ fun AntigravityRemoteScreen(
                                             prefs.setCleanWebRtcMode(next)
                                             Toast.makeText(
                                                 context,
-                                                if (next) "Clean WebRTC Mode ON — resetting WebView..." else "Clean WebRTC Mode OFF — resetting WebView...",
+                                                if (next) "已开启纯净 WebRTC 模式，正在重置 WebView…" else "已关闭纯净 WebRTC 模式，正在重置 WebView…",
                                                 Toast.LENGTH_SHORT
                                             ).show()
                                             onRestartAppProcess()
@@ -2379,7 +2437,7 @@ fun AntigravityRemoteScreen(
                                     )
 
                                     DropdownMenuItem(
-                                        text = { Text("Clear Cache & Reload") },
+                                        text = { Text("清理缓存并重载") },
                                         leadingIcon = {
                                             Icon(Icons.Filled.CleaningServices, contentDescription = null)
                                         },
@@ -2403,9 +2461,9 @@ fun AntigravityRemoteScreen(
                                                             Toast.makeText(
                                                                 context,
                                                                 if (freed > 0L) {
-                                                                    "Cleared cache (${CacheMaintenance.formatCacheSize(freed)}) & reloading..."
+                                                                    "已清理缓存（${CacheMaintenance.formatCacheSize(freed)}）并重载"
                                                                 } else {
-                                                                    "Cleared WebView cache & reloading..."
+                                                                    "已清理 WebView 缓存并重载"
                                                                 },
                                                                 Toast.LENGTH_SHORT
                                                             ).show()
@@ -2423,7 +2481,7 @@ fun AntigravityRemoteScreen(
 
                                     DropdownMenuItem(
                                         text = {
-                                            Text(if (immersiveMode) "Exit Fullscreen Mode" else "Immersive Fullscreen Mode")
+                                            Text(if (immersiveMode) "退出全屏模式" else "沉浸式全屏模式")
                                         },
                                         leadingIcon = {
                                             Icon(
@@ -2439,7 +2497,7 @@ fun AntigravityRemoteScreen(
                                     )
 
                                     DropdownMenuItem(
-                                        text = { Text("Usage & Quota Details") },
+                                        text = { Text("用量与配额详情") },
                                         leadingIcon = {
                                             Icon(
                                                 Icons.Filled.DataUsage,
@@ -2455,7 +2513,7 @@ fun AntigravityRemoteScreen(
 
                                     DropdownMenuItem(
                                         text = {
-                                            Text(if (showUsageHud) "Usage HUD Bar: ON" else "Usage HUD Bar: OFF")
+                                            Text(if (showUsageHud) "顶部用量条：开" else "顶部用量条：关")
                                         },
                                         leadingIcon = {
                                             Icon(
@@ -2474,7 +2532,7 @@ fun AntigravityRemoteScreen(
 
                                     DropdownMenuItem(
                                         text = {
-                                            Text(if (desktopMode) "Switch to Mobile Viewport" else "Switch to Desktop Viewport")
+                                            Text(if (desktopMode) "切换为手机版视图" else "切换为桌面版视图")
                                         },
                                         leadingIcon = {
                                             Icon(
@@ -2504,7 +2562,7 @@ fun AntigravityRemoteScreen(
 
                                     DropdownMenuItem(
                                         text = {
-                                            Text(if (keepScreenOn) "Keep Screen Awake: ON" else "Keep Screen Awake: OFF")
+                                            Text(if (keepScreenOn) "屏幕常亮：开" else "屏幕常亮：关")
                                         },
                                         leadingIcon = {
                                             Icon(
@@ -2520,7 +2578,7 @@ fun AntigravityRemoteScreen(
                                             prefs.setKeepScreenOn(next)
                                             Toast.makeText(
                                                 context,
-                                                if (next) "Screen will stay awake while monitoring agents" else "Normal screen timeout restored",
+                                                if (next) "已开启屏幕常亮" else "已恢复系统自动息屏",
                                                 Toast.LENGTH_SHORT
                                             ).show()
                                         }
@@ -2528,7 +2586,7 @@ fun AntigravityRemoteScreen(
 
                                     DropdownMenuItem(
                                         text = {
-                                            Text(if (keepAliveEnabled) "Background Keep-Alive: ON" else "Background Keep-Alive: OFF")
+                                            Text(if (keepAliveEnabled) "后台保活：开" else "后台保活：关")
                                         },
                                         leadingIcon = {
                                             Icon(
@@ -2554,7 +2612,7 @@ fun AntigravityRemoteScreen(
                                             )
                                             Toast.makeText(
                                                 context,
-                                                if (next) "Background keep-alive enabled" else "Background keep-alive paused",
+                                                if (next) "已开启后台连接保活" else "已暂停后台保活",
                                                 Toast.LENGTH_SHORT
                                             ).show()
                                         }
@@ -2620,6 +2678,89 @@ fun AntigravityRemoteScreen(
 
                                     DropdownMenuItem(
                                         text = {
+                                            Text(if (backgroundAlertsEnabled) "后台审批/完成提醒：开" else "后台审批/完成提醒：关")
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Filled.Notifications,
+                                                contentDescription = null,
+                                                tint = if (backgroundAlertsEnabled) AgyEmeraldOnline else cs.onSurfaceVariant
+                                            )
+                                        },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            val next = !backgroundAlertsEnabled
+                                            backgroundAlertsEnabled = next
+                                            prefs.setBackgroundAlertsEnabled(next)
+                                            if (next) {
+                                                onRequestNotificationPermission()
+                                            }
+                                            webViewInstance?.evaluateJavascript(
+                                                SessionObserverLoader.buildConfigUpdateScript(next, dangerHighlightEnabled),
+                                                null
+                                            )
+                                            Toast.makeText(
+                                                context,
+                                                if (next) "切到后台遇到审批或完成时将通知震动提醒" else "已关闭后台审批与完成提醒",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    )
+
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(if (dangerHighlightEnabled) "高危按钮警示框：开" else "高危按钮警示框：关")
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Filled.Warning,
+                                                contentDescription = null,
+                                                tint = if (dangerHighlightEnabled) AgyAmberWarn else cs.onSurfaceVariant
+                                            )
+                                        },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            val next = !dangerHighlightEnabled
+                                            dangerHighlightEnabled = next
+                                            prefs.setDangerHighlightEnabled(next)
+                                            webViewInstance?.evaluateJavascript(
+                                                SessionObserverLoader.buildConfigUpdateScript(backgroundAlertsEnabled, next),
+                                                null
+                                            )
+                                            Toast.makeText(
+                                                context,
+                                                if (next) "已开启高危授权按钮警示边框" else "已关闭按钮警示边框",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    )
+
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(if (privacySecureEnabled) "隐私防截屏/黑屏：开" else "隐私防截屏/黑屏：关")
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Filled.Security,
+                                                contentDescription = null,
+                                                tint = if (privacySecureEnabled) AgyEmeraldOnline else cs.onSurfaceVariant
+                                            )
+                                        },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            val next = !privacySecureEnabled
+                                            privacySecureEnabled = next
+                                            prefs.setPrivacyScreenSecureEnabled(next)
+                                            Toast.makeText(
+                                                context,
+                                                if (next) "已开启隐私保护（禁止截屏与后台卡片预览）" else "已关闭隐私防截屏",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    )
+
+                                    DropdownMenuItem(
+                                        text = {
                                             Text(if (biometricLockEnabled) "指纹 / 生物识别锁：开" else "指纹 / 生物识别锁：关")
                                         },
                                         leadingIcon = {
@@ -2651,24 +2792,24 @@ fun AntigravityRemoteScreen(
                                     )
 
                                     DropdownMenuItem(
-                                        text = { Text("切换 Google 账号（防跳回）") },
+                                        text = {
+                                            val alias = accountAliases[lockedAccountIndexState]
+                                            val tag = if (alias.isNullOrBlank()) "/u/$lockedAccountIndexState" else "/u/$lockedAccountIndexState · $alias"
+                                            Text("切换 Google 账号（$tag）")
+                                        },
                                         leadingIcon = {
                                             Icon(Icons.Filled.AccountCircle, contentDescription = null, tint = cs.primary)
                                         },
                                         onClick = {
                                             showOverflowMenu = false
-                                            pendingAccountSwitch = true
-                                            val chooserUrl =
-                                                "https://${AccountSessionGuard.ACCOUNTS_HOST}/AccountChooser?continue=" +
-                                                    URLEncoder.encode(AccountSessionGuard.DEFAULT_PORTAL_URL, "UTF-8")
-                                            webViewInstance?.loadUrl(chooserUrl)
+                                            showAccountSwitcherDialog = true
                                         }
                                     )
 
                                     HorizontalDivider()
 
                                     DropdownMenuItem(
-                                        text = { Text("Battery Unrestricted Settings") },
+                                        text = { Text("允许后台不限制耗电") },
                                         leadingIcon = {
                                             Icon(Icons.Filled.BatteryChargingFull, contentDescription = null)
                                         },
@@ -2681,7 +2822,7 @@ fun AntigravityRemoteScreen(
                                     HorizontalDivider()
 
                                     DropdownMenuItem(
-                                        text = { Text("Open in Browser") },
+                                        text = { Text("在系统浏览器中打开") },
                                         leadingIcon = {
                                             Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null)
                                         },
@@ -2692,7 +2833,7 @@ fun AntigravityRemoteScreen(
                                     )
 
                                     DropdownMenuItem(
-                                        text = { Text("Share Link") },
+                                        text = { Text("分享当前链接") },
                                         leadingIcon = {
                                             Icon(Icons.Filled.Share, contentDescription = null)
                                         },
@@ -2703,13 +2844,13 @@ fun AntigravityRemoteScreen(
                                                 putExtra(Intent.EXTRA_TEXT, "$pageTitle — $currentUrl")
                                             }
                                             context.startActivity(
-                                                Intent.createChooser(shareIntent, "Share Antigravity Link")
+                                                Intent.createChooser(shareIntent, "分享 Antigravity 链接")
                                             )
                                         }
                                     )
 
                                     DropdownMenuItem(
-                                        text = { Text("Copy Current URL") },
+                                        text = { Text("复制当前网址") },
                                         leadingIcon = {
                                             Icon(Icons.Filled.ContentCopy, contentDescription = null)
                                         },
@@ -2717,7 +2858,7 @@ fun AntigravityRemoteScreen(
                                             showOverflowMenu = false
                                             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                             clipboard.setPrimaryClip(ClipData.newPlainText("Antigravity URL", currentUrl))
-                                            Toast.makeText(context, "Copied URL to clipboard", Toast.LENGTH_SHORT).show()
+                                            Toast.makeText(context, "已复制网址到剪贴板", Toast.LENGTH_SHORT).show()
                                         }
                                     )
                                 }
@@ -2908,7 +3049,7 @@ fun AntigravityRemoteScreen(
                             },
                             label = {
                                 Text(
-                                    text = "Quick Send",
+                                    text = "快捷发送",
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -2935,7 +3076,7 @@ fun AntigravityRemoteScreen(
                             },
                             label = {
                                 Text(
-                                    text = if (immersiveMode) "Exit Full" else "Fullscreen",
+                                    text = if (immersiveMode) "退出全屏" else "全屏",
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -2954,6 +3095,52 @@ fun AntigravityRemoteScreen(
                             ),
                             border = BorderStroke(1.dp, cs.outline)
                         )
+
+                        for (phrase in customPhrases) {
+                            FilterChip(
+                                selected = false,
+                                onClick = {
+                                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                    val script = AntigravityConfig.buildPromptInjectionScript(
+                                        phrase.prompt,
+                                        phrase.autoSubmit
+                                    )
+                                    webViewInstance?.evaluateJavascript(script) { result ->
+                                        if (result != null && result.contains("INJECTED_OK")) {
+                                            Toast.makeText(
+                                                context,
+                                                if (phrase.autoSubmit) "已发送：${phrase.label}" else "已填入：${phrase.label}",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        } else {
+                                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                            clipboard.setPrimaryClip(ClipData.newPlainText("Quick Phrase", phrase.prompt))
+                                            Toast.makeText(
+                                                context,
+                                                "已复制「${phrase.label}」，请点输入框粘贴",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    }
+                                },
+                                label = {
+                                    Text(
+                                        text = phrase.label,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    containerColor = cs.primary.copy(alpha = 0.12f),
+                                    labelColor = cs.primary
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = false,
+                                    borderColor = cs.primary.copy(alpha = 0.38f)
+                                )
+                            )
+                        }
 
                         for (cmd in AntigravityConfig.QUICK_COMMANDS) {
                             FilterChip(
@@ -2977,14 +3164,14 @@ fun AntigravityRemoteScreen(
                                                     )
                                                 }
                                             }
-                                            val prefix = if (cmd.autoSubmit) "Sent " else "Inserted "
+                                            val prefix = if (cmd.autoSubmit) "已发送 " else "已填入 "
                                             Toast.makeText(context, "$prefix${cmd.label}", Toast.LENGTH_SHORT).show()
                                         } else {
                                             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                             clipboard.setPrimaryClip(ClipData.newPlainText("Slash Command", cmd.command))
                                             Toast.makeText(
                                                 context,
-                                                "Copied '${cmd.command}' — tap composer to paste",
+                                                "已复制「${cmd.command}」，请点输入框粘贴",
                                                 Toast.LENGTH_SHORT
                                             ).show()
                                         }
@@ -3009,6 +3196,33 @@ fun AntigravityRemoteScreen(
                                 )
                             )
                         }
+
+                        SuggestionChip(
+                            onClick = {
+                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                showPhraseManagerDialog = true
+                            },
+                            label = {
+                                Text(
+                                    text = "常用语",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            },
+                            icon = {
+                                Icon(
+                                    imageVector = Icons.Filled.Add,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(14.dp),
+                                    tint = cs.onSurfaceVariant
+                                )
+                            },
+                            colors = SuggestionChipDefaults.suggestionChipColors(
+                                containerColor = cs.surfaceVariant,
+                                labelColor = cs.onSurfaceVariant
+                            ),
+                            border = BorderStroke(1.dp, cs.outline.copy(alpha = 0.6f))
+                        )
                     }
                 }
             }
@@ -3036,32 +3250,32 @@ fun AntigravityRemoteScreen(
                                 val isWeb = cleanUrl.startsWith("https://", ignoreCase = true) ||
                                     cleanUrl.startsWith("http://", ignoreCase = true)
                                 val items = if (isWeb) {
-                                    arrayOf("Copy link address", "Open in browser", "Share link")
+                                    arrayOf("复制链接地址", "在浏览器中打开", "分享链接")
                                 } else {
-                                    arrayOf("Copy link address", "Share link")
+                                    arrayOf("复制链接地址", "分享链接")
                                 }
                                 android.app.AlertDialog.Builder(ctx)
                                     .setTitle(cleanUrl)
                                     .setItems(items) { _, which ->
                                         when (items[which]) {
-                                            "Copy link address" -> {
+                                            "复制链接地址" -> {
                                                 val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                                                 cm?.setPrimaryClip(ClipData.newPlainText("Link", cleanUrl))
-                                                Toast.makeText(ctx, "Copied link", Toast.LENGTH_SHORT).show()
+                                                Toast.makeText(ctx, "已复制链接", Toast.LENGTH_SHORT).show()
                                             }
-                                            "Open in browser" -> {
+                                            "在浏览器中打开" -> {
                                                 try {
                                                     ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(cleanUrl)))
                                                 } catch (_: Exception) {
-                                                    Toast.makeText(ctx, "Cannot open link", Toast.LENGTH_SHORT).show()
+                                                    Toast.makeText(ctx, "无法打开该链接", Toast.LENGTH_SHORT).show()
                                                 }
                                             }
-                                            "Share link" -> {
+                                            "分享链接" -> {
                                                 val shareIntent = Intent(Intent.ACTION_SEND).apply {
                                                     type = "text/plain"
                                                     putExtra(Intent.EXTRA_TEXT, cleanUrl)
                                                 }
-                                                ctx.startActivity(Intent.createChooser(shareIntent, "Share link"))
+                                                ctx.startActivity(Intent.createChooser(shareIntent, "分享链接"))
                                             }
                                         }
                                     }
@@ -3116,7 +3330,7 @@ fun AntigravityRemoteScreen(
                             domStorageEnabled = true
                             databaseEnabled = true
                             loadsImagesAutomatically = true
-                            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                             useWideViewPort = true
                             loadWithOverviewMode = desktopMode
                             setSupportZoom(true)
@@ -3210,7 +3424,7 @@ fun AntigravityRemoteScreen(
                                     if (blobUrl != lastDispatchedBlobUrl ||
                                         nowHandled - lastDispatchedBlobAtMs >= 5_000L
                                     ) {
-                                        Toast.makeText(ctx, "Preparing download...", Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(ctx, "正在准备下载…", Toast.LENGTH_SHORT).show()
                                     }
                                     lastDispatchedBlobUrl = blobUrl
                                     lastDispatchedBlobAtMs = nowHandled
@@ -3241,7 +3455,7 @@ fun AntigravityRemoteScreen(
                                             activeBlobTransfers = activeBlobTransfers.get()
                                         )
                                     ) {
-                                        Toast.makeText(ctx, "Download failed: $message", Toast.LENGTH_LONG).show()
+                                        Toast.makeText(ctx, "下载失败：$message", Toast.LENGTH_LONG).show()
                                     }
                                 }, 1_800L)
                             }
@@ -3361,6 +3575,13 @@ fun AntigravityRemoteScreen(
                                     latestOnDisconnectCardStateChanged(visible)
                                 }
                             }
+
+                            @JavascriptInterface
+                            fun onAgentEvent(eventType: String, message: String) {
+                                webView.post {
+                                    latestOnAgentEvent(eventType, message)
+                                }
+                            }
                         }
                         webView.addJavascriptInterface(bridge, "AntigravityBridge")
 
@@ -3376,7 +3597,7 @@ fun AntigravityRemoteScreen(
                                 ) {
                                     lastDispatchedBlobUrl = url
                                     lastDispatchedBlobAtMs = nowBlobMs
-                                    Toast.makeText(ctx, "Preparing download...", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(ctx, "正在准备下载…", Toast.LENGTH_SHORT).show()
                                     webView.post {
                                         webView.evaluateJavascript(
                                             AntigravityConfig.buildBlobDownloadScript(url, guessedName, safeMime),
@@ -3388,7 +3609,7 @@ fun AntigravityRemoteScreen(
                             }
 
                             if (url.startsWith("data:", ignoreCase = true)) {
-                                Toast.makeText(ctx, "Saving $guessedName...", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(ctx, "正在保存 $guessedName…", Toast.LENGTH_SHORT).show()
                                 saveBase64ToDownloads(ctx, url, guessedName, safeMime)
                                 return@setDownloadListener
                             }
@@ -3399,7 +3620,7 @@ fun AntigravityRemoteScreen(
                                 try {
                                     ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                                 } catch (_: Exception) {
-                                    Toast.makeText(ctx, "Unsupported download link", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(ctx, "不支持的下载链接", Toast.LENGTH_SHORT).show()
                                 }
                                 return@setDownloadListener
                             }
@@ -3444,14 +3665,14 @@ fun AntigravityRemoteScreen(
                                 }
                                 val dm = ctx.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
                                 dm.enqueue(request)
-                                Toast.makeText(ctx, "Downloading $finalName...", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(ctx, "正在下载 $finalName…", Toast.LENGTH_SHORT).show()
                             } catch (e: Exception) {
                                 try {
                                     ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                                 } catch (_: Exception) {
                                     Toast.makeText(
                                         ctx,
-                                        "Download error: ${e.message ?: "Unable to start download"}",
+                                        "下载出错：${e.message ?: "无法发起下载"}",
                                         Toast.LENGTH_LONG
                                     ).show()
                                 }
@@ -3591,13 +3812,24 @@ fun AntigravityRemoteScreen(
                                         if (isResolvedPortal) {
                                             pendingAccountSwitch = false
                                         }
-                                        val lockedIdx = prefs.getLockedAccountIndex() ?: 0
+                                        val lockedIdx = prefs.getLockedAccountIndex() ?: resolvedIdx ?: 0
+                                        lockedAccountIndexState = lockedIdx
                                         view?.evaluateJavascript(AccountSessionGuard.buildSessionLockJs(lockedIdx), null)
                                     }
                                     if (chineseUiEnabled) {
                                         val zhScript = ChineseLocalizationLoader.buildInjectionScript(ctx, true)
                                         if (zhScript.isNotBlank()) {
                                             view?.evaluateJavascript(zhScript, null)
+                                        }
+                                    }
+                                    if (backgroundAlertsEnabled || dangerHighlightEnabled) {
+                                        val obsScript = SessionObserverLoader.buildInjectionScript(
+                                            ctx,
+                                            alertsEnabled = backgroundAlertsEnabled,
+                                            dangerHighlightEnabled = dangerHighlightEnabled
+                                        )
+                                        if (obsScript.isNotBlank()) {
+                                            view?.evaluateJavascript(obsScript, null)
                                         }
                                     }
                                 }
@@ -3669,10 +3901,14 @@ fun AntigravityRemoteScreen(
                                                 if (!isAuthPath) {
                                                     val idx = AccountSessionGuard.extractAccountIndex(urlStr)
                                                     if (pendingAccountSwitch) {
-                                                        if (idx != null) prefs.setLockedAccountIndex(idx)
+                                                        if (idx != null) {
+                                                            prefs.setLockedAccountIndex(idx)
+                                                            lockedAccountIndexState = idx
+                                                        }
                                                         pendingAccountSwitch = false
                                                     } else if (!isRedirect && idx != null && (idx > 0 || prefs.getLockedAccountIndex() == null)) {
                                                         prefs.setLockedAccountIndex(idx)
+                                                        lockedAccountIndexState = idx
                                                     }
                                                 }
                                             }
@@ -3688,10 +3924,14 @@ fun AntigravityRemoteScreen(
                                             ) {
                                                 val targetIdx = AccountSessionGuard.extractAccountIndex(decision.targetUrl)
                                                 if (pendingAccountSwitch) {
-                                                    if (targetIdx != null) prefs.setLockedAccountIndex(targetIdx)
+                                                    if (targetIdx != null) {
+                                                        prefs.setLockedAccountIndex(targetIdx)
+                                                        lockedAccountIndexState = targetIdx
+                                                    }
                                                     pendingAccountSwitch = false
                                                 } else if (!isRedirect && targetIdx != null && targetIdx > 0 && targetIdx != lockedIdx) {
                                                     prefs.setLockedAccountIndex(targetIdx)
+                                                    lockedAccountIndexState = targetIdx
                                                 }
                                             }
                                             if (view.url != decision.targetUrl) {
@@ -3763,9 +4003,9 @@ fun AntigravityRemoteScreen(
                             Spacer(modifier = Modifier.height(16.dp))
                             Text(
                                 text = if (hasNetworkOnline) {
-                                    "Reconnecting to Remote Session"
+                                    "正在重连远程会话"
                                 } else {
-                                    "Waiting for Network"
+                                    "等待网络连接"
                                 },
                                 color = cs.onSurface,
                                 fontSize = 17.sp,
@@ -3775,9 +4015,9 @@ fun AntigravityRemoteScreen(
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
                                 text = if (hasNetworkOnline) {
-                                    "Restoring your live session automatically…"
+                                    "正在自动恢复当前在线会话…"
                                 } else {
-                                    "Will resume automatically as soon as mobile data or Wi-Fi returns."
+                                    "恢复 Wi-Fi 或移动网络后将自动续接会话。"
                                 },
                                 color = cs.onSurfaceVariant,
                                 fontSize = 13.sp,
@@ -3796,7 +4036,7 @@ fun AntigravityRemoteScreen(
                                     modifier = Modifier.weight(1f),
                                     border = BorderStroke(1.dp, cs.outline)
                                 ) {
-                                    Text("Switch Instance", fontSize = 13.sp)
+                                    Text("切换设备", fontSize = 13.sp)
                                 }
                                 Button(
                                     onClick = {
@@ -3809,7 +4049,7 @@ fun AntigravityRemoteScreen(
                                         contentColor = cs.onPrimary
                                     )
                                 ) {
-                                    Text("Reconnect Now", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    Text("立即重连", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                                 }
                             }
                             Spacer(modifier = Modifier.height(8.dp))
@@ -3820,7 +4060,7 @@ fun AntigravityRemoteScreen(
                                 }
                             ) {
                                 Text(
-                                    text = "Show Page",
+                                    text = "显示底层网页",
                                     color = cs.onSurfaceVariant,
                                     fontSize = 12.sp
                                 )
@@ -3864,7 +4104,7 @@ fun AntigravityRemoteScreen(
                             )
                             Spacer(modifier = Modifier.height(14.dp))
                             Text(
-                                text = "Cannot Reach Antigravity",
+                                text = "无法连接到 Antigravity",
                                 color = cs.onSurface,
                                 fontSize = 18.sp,
                                 fontWeight = FontWeight.SemiBold
@@ -3879,7 +4119,7 @@ fun AntigravityRemoteScreen(
                             )
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
-                                text = connectionError ?: "Endpoint unreachable",
+                                text = connectionError ?: "目标节点暂不可达",
                                 color = cs.onSurfaceVariant,
                                 fontSize = 12.sp,
                                 fontFamily = FontFamily.Monospace,
@@ -3899,7 +4139,7 @@ fun AntigravityRemoteScreen(
                                     modifier = Modifier.weight(1f),
                                     border = BorderStroke(1.dp, cs.outline)
                                 ) {
-                                    Text("Go Home", fontSize = 13.sp)
+                                    Text("回到首页", fontSize = 13.sp)
                                 }
                                 Button(
                                     onClick = {
@@ -3912,7 +4152,7 @@ fun AntigravityRemoteScreen(
                                         contentColor = cs.onPrimary
                                     )
                                 ) {
-                                    Text("Retry", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    Text("重试", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                                 }
                             }
                         }
@@ -3937,7 +4177,7 @@ fun AntigravityRemoteScreen(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Send Prompt / Command",
+                        text = "发送指令 / 常用语",
                         fontSize = 17.sp,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -3946,7 +4186,7 @@ fun AntigravityRemoteScreen(
             text = {
                 Column {
                     Text(
-                        text = "Type a prompt or slash command to inject directly into the active Antigravity composer:",
+                        text = "输入指令或斜杠命令，将直接填入当前 Antigravity 对话输入框并发送：",
                         color = cs.onSurfaceVariant,
                         fontSize = 13.sp
                     )
@@ -3956,9 +4196,9 @@ fun AntigravityRemoteScreen(
                         onValueChange = { customPromptText = it },
                         modifier = Modifier.fillMaxWidth(),
                         placeholder = {
-                            Text("e.g. /plan Fix login timeout", color = cs.onSurfaceVariant)
+                            Text("例如：/plan 修复登录超时问题", color = cs.onSurfaceVariant)
                         },
-                        maxLines = 3,
+                        maxLines = 4,
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = cs.primary,
                             unfocusedBorderColor = cs.outline,
@@ -3966,6 +4206,22 @@ fun AntigravityRemoteScreen(
                             unfocusedTextColor = cs.onSurface
                         )
                     )
+                    if (customPhrases.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            for (phrase in customPhrases) {
+                                AssistChip(
+                                    onClick = { customPromptText = phrase.prompt },
+                                    label = { Text(phrase.label, fontSize = 11.sp) }
+                                )
+                            }
+                        }
+                    }
                 }
             },
             confirmButton = {
@@ -3990,7 +4246,7 @@ fun AntigravityRemoteScreen(
                                 } else {
                                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                     clipboard.setPrimaryClip(ClipData.newPlainText("Prompt", toSend))
-                                    Toast.makeText(context, "Copied to clipboard — paste in chat", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, "已复制到剪贴板，请点输入框粘贴", Toast.LENGTH_SHORT).show()
                                 }
                             }
                             customPromptText = ""
@@ -4002,12 +4258,273 @@ fun AntigravityRemoteScreen(
                         contentColor = cs.onPrimary
                     )
                 ) {
-                    Text("Send Now", fontWeight = FontWeight.SemiBold)
+                    Text("立即发送", fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showCustomPromptDialog = false }) {
-                    Text("Cancel", color = cs.onSurfaceVariant)
+                Row {
+                    TextButton(onClick = {
+                        showCustomPromptDialog = false
+                        showPhraseManagerDialog = true
+                    }) {
+                        Text("管理常用语", color = cs.primary)
+                    }
+                    TextButton(onClick = { showCustomPromptDialog = false }) {
+                        Text("取消", color = cs.onSurfaceVariant)
+                    }
+                }
+            }
+        )
+    }
+
+    if (showPhraseManagerDialog) {
+        var newLabel by remember { mutableStateOf("") }
+        var newPrompt by remember { mutableStateOf("") }
+        var newAutoSubmit by remember { mutableStateOf(false) }
+
+        AlertDialog(
+            onDismissRequest = { showPhraseManagerDialog = false },
+            containerColor = cs.surface,
+            titleContentColor = cs.onSurface,
+            textContentColor = cs.onSurface,
+            title = {
+                Text("管理快捷常用语", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 380.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (customPhrases.isEmpty()) {
+                        Text("暂无自定义常用语，可在下方添加。", fontSize = 12.sp, color = cs.onSurfaceVariant)
+                    } else {
+                        customPhrases.forEachIndexed { idx, phrase ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = cs.surfaceVariant.copy(alpha = 0.7f),
+                                border = BorderStroke(0.5.dp, cs.outline.copy(alpha = 0.5f))
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (phrase.autoSubmit) "${phrase.label}（点按即发送）" else "${phrase.label}（点按仅填入）",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = cs.onSurface
+                                        )
+                                        Text(
+                                            text = phrase.prompt,
+                                            fontSize = 11.sp,
+                                            color = cs.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            val updated = customPhrases.toMutableList().apply { removeAt(idx) }
+                                            customPhrases = updated
+                                            prefs.setCustomQuickPhrases(updated)
+                                        },
+                                        modifier = Modifier.size(30.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Delete,
+                                            contentDescription = "删除",
+                                            tint = AgyDanger,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    Text("新增一条常用语", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = cs.primary)
+                    OutlinedTextField(
+                        value = newLabel,
+                        onValueChange = { newLabel = it.take(24) },
+                        label = { Text("按钮短名（如：审阅代码）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = newPrompt,
+                        onValueChange = { newPrompt = it.take(400) },
+                        label = { Text("完整提示词内容") },
+                        maxLines = 3,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { newAutoSubmit = !newAutoSubmit },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        androidx.compose.material3.Checkbox(
+                            checked = newAutoSubmit,
+                            onCheckedChange = { newAutoSubmit = it }
+                        )
+                        Text("点击快捷按钮后直接自动发送", fontSize = 12.sp, color = cs.onSurface)
+                    }
+                    Button(
+                        onClick = {
+                            val lbl = newLabel.trim()
+                            val pmt = newPrompt.trim()
+                            if (lbl.isNotEmpty() && pmt.isNotEmpty()) {
+                                val updated = customPhrases + QuickPhrase(lbl, pmt, newAutoSubmit)
+                                customPhrases = updated
+                                prefs.setCustomQuickPhrases(updated)
+                                newLabel = ""
+                                newPrompt = ""
+                                newAutoSubmit = false
+                                Toast.makeText(context, "已添加到快捷栏", Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(context, "请填写按钮短名和完整内容", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("添加常用语")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showPhraseManagerDialog = false }) {
+                    Text("完成")
+                }
+            }
+        )
+    }
+
+    if (showAccountSwitcherDialog) {
+        var aliasTargetIdx by remember { mutableIntStateOf(lockedAccountIndexState) }
+        var aliasDraft by remember { mutableStateOf(accountAliases[lockedAccountIndexState] ?: "") }
+
+        AlertDialog(
+            onDismissRequest = { showAccountSwitcherDialog = false },
+            containerColor = cs.surface,
+            titleContentColor = cs.onSurface,
+            textContentColor = cs.onSurface,
+            title = {
+                Text("切换与锁定 Google 账号", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+            },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "当前锁定索引：/u/$lockedAccountIndexState（点击下方索引可直接切换并防跳回）",
+                        fontSize = 12.sp,
+                        color = cs.onSurfaceVariant
+                    )
+                    for (idx in 0..3) {
+                        val selected = idx == lockedAccountIndexState
+                        val alias = accountAliases[idx]
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    lockedAccountIndexState = idx
+                                    prefs.setLockedAccountIndex(idx)
+                                    pendingAccountSwitch = false
+                                    showAccountSwitcherDialog = false
+                                    webViewInstance?.loadUrl(AccountSessionGuard.buildAccountPortalUrl(idx))
+                                    Toast.makeText(context, "已切换并锁定为 /u/$idx", Toast.LENGTH_SHORT).show()
+                                },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) cs.primary.copy(alpha = 0.14f) else cs.surfaceVariant.copy(alpha = 0.6f),
+                            border = BorderStroke(
+                                1.dp,
+                                if (selected) cs.primary else cs.outline.copy(alpha = 0.4f)
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (alias.isNullOrBlank()) "账号位 /u/$idx" else "/u/$idx · $alias",
+                                        fontSize = 13.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) cs.primary else cs.onSurface
+                                    )
+                                    Text(
+                                        text = if (idx == 0) "默认主账号槽位" else "第 ${idx + 1} 个已登录 Google 账号",
+                                        fontSize = 10.sp,
+                                        color = cs.onSurfaceVariant
+                                    )
+                                }
+                                TextButton(
+                                    onClick = {
+                                        aliasTargetIdx = idx
+                                        aliasDraft = accountAliases[idx] ?: ""
+                                    }
+                                ) {
+                                    Text("备注", fontSize = 11.sp)
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = aliasDraft,
+                            onValueChange = { aliasDraft = it.take(16) },
+                            label = { Text("给 /u/$aliasTargetIdx 设备注") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            onClick = {
+                                val nextMap = accountAliases.toMutableMap()
+                                val clean = aliasDraft.trim()
+                                if (clean.isEmpty()) nextMap.remove(aliasTargetIdx) else nextMap[aliasTargetIdx] = clean
+                                accountAliases = nextMap
+                                prefs.setAccountAliases(nextMap)
+                                Toast.makeText(context, "已保存 /u/$aliasTargetIdx 备注", Toast.LENGTH_SHORT).show()
+                            }
+                        ) {
+                            Text("保存", fontSize = 12.sp)
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            showAccountSwitcherDialog = false
+                            pendingAccountSwitch = true
+                            val chooserUrl =
+                                "https://${AccountSessionGuard.ACCOUNTS_HOST}/AccountChooser?continue=" +
+                                    URLEncoder.encode(AccountSessionGuard.DEFAULT_PORTAL_URL, "UTF-8")
+                            webViewInstance?.loadUrl(chooserUrl)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("打开 Google 官方账号选择器（新增/切换）", fontSize = 12.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAccountSwitcherDialog = false }) {
+                    Text("关闭")
                 }
             }
         )
@@ -4049,9 +4566,9 @@ fun AntigravityRemoteScreen(
                                 activeBeforeManual.estimatedContextTokens
                             )
                         }
-                        Toast.makeText(context, "Sent /compact", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "已发送 /compact 压缩指令", Toast.LENGTH_SHORT).show()
                     } else {
-                        Toast.makeText(context, "Open a chat composer to run /compact", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "请先进入一个对话页面再执行 /compact", Toast.LENGTH_SHORT).show()
                     }
                 }
             },
@@ -4109,7 +4626,7 @@ fun AntigravityRemoteScreen(
                 }
                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 clipboard.setPrimaryClip(ClipData.newPlainText("Usage Diagnostics", summary))
-                Toast.makeText(context, "Copied Usage Diagnostics", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "已复制用量诊断信息", Toast.LENGTH_SHORT).show()
             }
         )
     }
@@ -4125,7 +4642,7 @@ private fun openInBrowser(context: Context, url: String) {
         try {
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         } catch (_: Exception) {
-            Toast.makeText(context, "Unable to open browser", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "无法打开系统浏览器", Toast.LENGTH_SHORT).show()
         }
     }
 }
@@ -4133,7 +4650,7 @@ private fun openInBrowser(context: Context, url: String) {
 private fun openBatteryOptimizationSettings(context: Context) {
     val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
     if (pm?.isIgnoringBatteryOptimizations(context.packageName) == true) {
-        Toast.makeText(context, "Battery optimization already unrestricted", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, "当前已设为电池无限制运行", Toast.LENGTH_SHORT).show()
         return
     }
     try {
@@ -4146,7 +4663,7 @@ private fun openBatteryOptimizationSettings(context: Context) {
         try {
             context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
         } catch (_: Exception) {
-            Toast.makeText(context, "Open system Battery Settings to allow background usage", Toast.LENGTH_LONG).show()
+            Toast.makeText(context, "请到系统电池设置中允许本应用后台无限制运行", Toast.LENGTH_LONG).show()
         }
     }
 }
@@ -4275,11 +4792,11 @@ private fun saveBase64ToDownloads(
 
             succeeded = true
             mainExecutor.execute {
-                Toast.makeText(appCtx, "Saved $cleanName to Downloads", Toast.LENGTH_LONG).show()
+                Toast.makeText(appCtx, "已保存到下载目录：$cleanName", Toast.LENGTH_LONG).show()
             }
         } catch (e: Exception) {
             mainExecutor.execute {
-                Toast.makeText(appCtx, "Download failed: ${e.message ?: "error"}", Toast.LENGTH_LONG).show()
+                Toast.makeText(appCtx, "下载失败：${e.message ?: "未知错误"}", Toast.LENGTH_LONG).show()
             }
         } finally {
             onFinished?.invoke(succeeded)

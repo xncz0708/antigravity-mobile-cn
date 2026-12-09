@@ -175,6 +175,38 @@ class AppPreferences(context: Context) {
         prefs.edit().putInt(KEY_LOCKED_ACCOUNT_INDEX, index.coerceAtLeast(0)).apply()
     }
 
+    fun isBackgroundAlertsEnabled(): Boolean = prefs.getBoolean(KEY_BACKGROUND_ALERTS_ENABLED, true)
+
+    fun setBackgroundAlertsEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_BACKGROUND_ALERTS_ENABLED, enabled).apply()
+    }
+
+    fun isDangerHighlightEnabled(): Boolean = prefs.getBoolean(KEY_DANGER_HIGHLIGHT_ENABLED, true)
+
+    fun setDangerHighlightEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_DANGER_HIGHLIGHT_ENABLED, enabled).apply()
+    }
+
+    fun isPrivacyScreenSecureEnabled(): Boolean = prefs.getBoolean(KEY_PRIVACY_SCREEN_SECURE, false)
+
+    fun setPrivacyScreenSecureEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_PRIVACY_SCREEN_SECURE, enabled).apply()
+    }
+
+    fun getCustomQuickPhrases(): List<QuickPhrase> =
+        CustomQuickPhrases.decodeJson(prefs.getString(KEY_CUSTOM_QUICK_PHRASES_JSON, null))
+
+    fun setCustomQuickPhrases(phrases: List<QuickPhrase>) {
+        prefs.edit().putString(KEY_CUSTOM_QUICK_PHRASES_JSON, CustomQuickPhrases.encodeJson(phrases)).apply()
+    }
+
+    fun getAccountAliases(): Map<Int, String> =
+        CustomQuickPhrases.decodeAccountAliases(prefs.getString(KEY_ACCOUNT_ALIASES_JSON, null))
+
+    fun setAccountAliases(aliases: Map<Int, String>) {
+        prefs.edit().putString(KEY_ACCOUNT_ALIASES_JSON, CustomQuickPhrases.encodeAccountAliases(aliases)).apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "antigravity_remote_prefs"
         private const val KEY_IMMERSIVE_MODE = "immersive_mode_v2"
@@ -199,5 +231,10 @@ class AppPreferences(context: Context) {
         private const val KEY_IMAGE_COMPRESSION_ENABLED = "image_compression_enabled_v1"
         private const val KEY_BIOMETRIC_LOCK_ENABLED = "biometric_lock_enabled_v1"
         private const val KEY_LOCKED_ACCOUNT_INDEX = "locked_google_authuser_index_v1"
+        private const val KEY_BACKGROUND_ALERTS_ENABLED = "background_alerts_enabled_v1"
+        private const val KEY_DANGER_HIGHLIGHT_ENABLED = "danger_highlight_enabled_v1"
+        private const val KEY_PRIVACY_SCREEN_SECURE = "privacy_screen_secure_v1"
+        private const val KEY_CUSTOM_QUICK_PHRASES_JSON = "custom_quick_phrases_v1"
+        private const val KEY_ACCOUNT_ALIASES_JSON = "account_aliases_v1"
     }
 }

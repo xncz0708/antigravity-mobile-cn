@@ -70,10 +70,10 @@ class ConnectionKeepAliveService : Service() {
         if (existing != null) return
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "Connection Keep-Alive",
+            "后台连接保活",
             NotificationManager.IMPORTANCE_LOW
         ).apply {
-            description = "Keeps your Antigravity remote session connected when switching apps"
+            description = "切换微信或锁屏时保持 Antigravity 远程会话不断线"
             setShowBadge(false)
         }
         manager.createNotificationChannel(channel)
@@ -101,15 +101,15 @@ class ConnectionKeepAliveService : Service() {
         )
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Antigravity Connected")
-            .setContentText("Keeping remote session active in background")
+            .setContentTitle("Antigravity 后台保活中")
+            .setContentText("正在维持远程会话连接")
             .setSmallIcon(android.R.drawable.stat_notify_sync_noanim)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setContentIntent(openPendingIntent)
-            .addAction(0, "Stop", stopPendingIntent)
+            .addAction(0, "停止保活", stopPendingIntent)
             .build()
     }
 

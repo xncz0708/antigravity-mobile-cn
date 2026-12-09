@@ -71,6 +71,30 @@ class CacheMaintenanceTest {
     }
 
     @Test
+    fun prunesExpiredUploadOptFilesDuringStartupMaintenance() {
+        val tempDir = Files.createTempDirectory("agy_upload_opt_test").toFile()
+        try {
+            val now = 1_700_000_000_000L
+            val uploadOptDir = File(tempDir, ImageUploadOptimizer.CACHE_SUBDIR).apply { mkdirs() }
+            val staleUpload = File(uploadOptDir, "old_shot_1.jpg").apply {
+                writeBytes(ByteArray(512))
+                setLastModified(now - ImageUploadOptimizer.MAX_CACHE_AGE_MS - 60_000L)
+            }
+            val freshUpload = File(uploadOptDir, "recent_shot_2.jpg").apply {
+                writeBytes(ByteArray(512))
+                setLastModified(now - 60_000L)
+            }
+
+            val deleted = CacheMaintenance.pruneTempFiles(tempDir, nowMs = now)
+            assertEquals(1, deleted)
+            assertFalse(staleUpload.exists())
+            assertTrue(freshUpload.exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun clearsNestedCacheDirectoryAndReportsFreedBytes() {
         val tempDir = Files.createTempDirectory("agy_clear_test").toFile()
         try {

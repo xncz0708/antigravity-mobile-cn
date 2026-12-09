@@ -23,7 +23,7 @@ object ImageUploadOptimizer {
     private const val MIN_COMPRESS_BYTES = 450 * 1024L // Skip small images < 450 KB
     private const val MAX_DIMENSION_PX = 2048
     private const val JPEG_QUALITY = 86
-    private const val CACHE_SUBDIR = "upload_opt"
+    internal const val CACHE_SUBDIR = "upload_opt"
     internal const val MAX_CACHE_AGE_MS = 6 * 60 * 60 * 1000L // Clean up temp files older than 6h
     private val outputSeq = AtomicInteger(0)
 

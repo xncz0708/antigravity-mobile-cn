@@ -85,11 +85,11 @@ private fun contextRatioColor(ratio: Float?): Color {
 }
 
 private fun severityLabel(remainingMs: Long): String {
-    if (remainingMs < 60_000L) return "just now"
+    if (remainingMs < 60_000L) return "刚刚"
     val mins = remainingMs / 60_000L
-    if (mins < 60L) return "${mins}m ago"
+    if (mins < 60L) return "${mins} 分钟前"
     val hours = mins / 60L
-    return "${hours}h ago"
+    return "${hours} 小时前"
 }
 
 @Composable
@@ -285,18 +285,18 @@ fun UsageDetailsBottomSheet(
             ) {
                 Column {
                     Text(
-                        text = "Usage & Quota",
+                        text = "用量与配额",
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
                         color = cs.onSurface
                     )
                     val syncedLabel = when {
-                        state.quotaRefreshInFlight -> "Refreshing quota..."
+                        state.quotaRefreshInFlight -> "正在刷新配额…"
                         state.lastQuotaUpdatedAtMs > 0L ->
-                            "Quota updated ${severityLabel(max(0L, nowMs - state.lastQuotaUpdatedAtMs))}"
+                            "配额更新于 ${severityLabel(max(0L, nowMs - state.lastQuotaUpdatedAtMs))}"
                         state.lastTokenUpdatedAtMs > 0L ->
-                            "Chat telemetry active (${severityLabel(max(0L, nowMs - state.lastTokenUpdatedAtMs))})"
-                        else -> "Awaiting live RPC telemetry"
+                            "会话统计已激活（${severityLabel(max(0L, nowMs - state.lastTokenUpdatedAtMs))}）"
+                        else -> "等待实时 RPC 遥测数据"
                     }
                     Text(
                         text = syncedLabel,
@@ -326,7 +326,7 @@ fun UsageDetailsBottomSheet(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "GLOBAL LIMITS (5H & WEEKLY)",
+                        text = "全局配额池（5 小时 & 每周）",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         color = cs.onSurfaceVariant
@@ -337,7 +337,7 @@ fun UsageDetailsBottomSheet(
 
                     if (visibleBuckets.isEmpty()) {
                         Text(
-                            text = "No quota snapshot captured yet. Tap Refresh above or open Settings -> Models once in WebView to seed 5h & weekly buckets.",
+                            text = "尚未捕获配额快照。点击右上角刷新，或在网页中打开一次「设置 -> 模型」即可同步 5 小时与每周额度。",
                             fontSize = 12.sp,
                             color = cs.onSurfaceVariant
                         )
@@ -420,13 +420,13 @@ fun UsageDetailsBottomSheet(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "CURRENT CONVERSATION",
+                                text = "当前会话",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = cs.onSurfaceVariant
                             )
                             Text(
-                                text = active?.title?.ifBlank { active.conversationId.take(8) } ?: "No active chat",
+                                text = active?.title?.ifBlank { active.conversationId.take(8) } ?: "暂无活跃对话",
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = cs.onSurface,
@@ -465,7 +465,7 @@ fun UsageDetailsBottomSheet(
 
                     if (active == null) {
                         Text(
-                            text = "Open a conversation and send or receive a turn to populate context fill and token breakdown.",
+                            text = "打开对话并收发一轮消息后，即可显示上下文占用与 Token 明细。",
                             fontSize = 12.sp,
                             color = cs.onSurfaceVariant
                         )
@@ -479,7 +479,7 @@ fun UsageDetailsBottomSheet(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
-                                    text = "Context Window",
+                                    text = "上下文窗口",
                                     fontSize = 11.sp,
                                     color = cs.onSurfaceVariant
                                 )
@@ -509,13 +509,13 @@ fun UsageDetailsBottomSheet(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = "Pace: +${UsageStatsFormatter.formatTokensCompact(active.burnRatePerCall)}/call",
+                                        text = "速率: +${UsageStatsFormatter.formatTokensCompact(active.burnRatePerCall)}/轮",
                                         fontSize = 10.sp,
                                         fontFamily = FontFamily.Monospace,
                                         color = cs.onSurfaceVariant
                                     )
                                     Text(
-                                        text = "~$callsLeft calls to limit",
+                                        text = "约还可 $callsLeft 轮",
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         fontFamily = FontFamily.Monospace,
@@ -531,7 +531,7 @@ fun UsageDetailsBottomSheet(
                         }
 
                         Text(
-                            text = "SESSION CUMULATIVE",
+                            text = "本会话累计消耗",
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
                             color = cs.onSurfaceVariant
@@ -543,17 +543,17 @@ fun UsageDetailsBottomSheet(
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             MetricTile(
-                                label = "Uncached In",
+                                label = "未命中输入",
                                 value = UsageStatsFormatter.formatTokensCompact(active.inputTokens),
                                 modifier = Modifier.weight(1f)
                             )
                             MetricTile(
-                                label = if (hitPct != null) "Cache ($hitPct%)" else "Cache Read",
+                                label = if (hitPct != null) "缓存 ($hitPct%)" else "缓存命中",
                                 value = UsageStatsFormatter.formatTokensCompact(active.cacheReadTokens),
                                 modifier = Modifier.weight(1f)
                             )
                             MetricTile(
-                                label = "Output",
+                                label = "输出",
                                 value = UsageStatsFormatter.formatTokensCompact(active.outputTokens),
                                 modifier = Modifier.weight(1f)
                             )
@@ -564,17 +564,17 @@ fun UsageDetailsBottomSheet(
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             MetricTile(
-                                label = "Thinking",
+                                label = "思考推理",
                                 value = UsageStatsFormatter.formatTokensCompact(active.thinkingTokens),
                                 modifier = Modifier.weight(1f)
                             )
                             MetricTile(
-                                label = "Calls",
+                                label = "轮次",
                                 value = active.generationCount.toString(),
                                 modifier = Modifier.weight(1f)
                             )
                             MetricTile(
-                                label = "Est. Cost",
+                                label = "估算成本",
                                 value = active.estimatedCostUsd?.let { String.format(Locale.US, "$%.3f", it) } ?: "--",
                                 modifier = Modifier.weight(1f)
                             )
@@ -598,7 +598,7 @@ fun UsageDetailsBottomSheet(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "Last Turn Cache",
+                                    text = "上轮缓存命中率",
                                     fontSize = 11.sp,
                                     color = cs.onSurfaceVariant
                                 )
@@ -659,7 +659,7 @@ fun UsageDetailsBottomSheet(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = "RECENT CONVERSATIONS",
+                            text = "最近会话记录",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             color = cs.onSurfaceVariant
@@ -743,16 +743,16 @@ fun UsageDetailsBottomSheet(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "AUTO-COMPACT (IN-APP)",
+                                text = "自动压缩上下文（应用内）",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = cs.onSurfaceVariant
                             )
                             Text(
                                 text = when {
-                                    !autoCompactEnabled -> "Off — compact manually with /compact"
-                                    isActiveConvCompactedPending -> "Compacted once — waiting for next turn's reduced context"
-                                    else -> "Sends /compact once when idle at ${UsageStatsFormatter.formatTokensCompact(autoCompactThresholdTokens)}"
+                                    !autoCompactEnabled -> "已关闭 — 可手动发送 /compact"
+                                    isActiveConvCompactedPending -> "已触发压缩 — 等待下轮上下文下降"
+                                    else -> "空闲且上下文达到 ${UsageStatsFormatter.formatTokensCompact(autoCompactThresholdTokens)} 时自动发一次 /compact"
                                 },
                                 fontSize = 11.sp,
                                 color = if (autoCompactEnabled && isActiveConvCompactedPending) HudEmerald else cs.onSurfaceVariant
@@ -812,7 +812,7 @@ fun UsageDetailsBottomSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "Show HUD Bar",
+                        text = "显示顶部用量条",
                         fontSize = 13.sp,
                         color = cs.onSurface
                     )
@@ -829,7 +829,7 @@ fun UsageDetailsBottomSheet(
                         modifier = Modifier.size(15.dp)
                     )
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Copy Diagnostics", fontSize = 12.sp)
+                    Text("复制诊断信息", fontSize = 12.sp)
                 }
             }
         }

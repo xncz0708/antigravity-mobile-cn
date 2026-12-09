@@ -16,15 +16,15 @@ object AntigravityConfig {
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
     val QUICK_COMMANDS: List<QuickCommand> = listOf(
-        QuickCommand("/plan", "/plan ", "Step-by-step plan before execution"),
-        QuickCommand("/goal", "/goal ", "Thorough autonomous goal execution"),
-        QuickCommand("/compact", "/compact", "Compact conversation context", autoSubmit = true),
-        QuickCommand("/boost", "/boost ", "Deep strategic multi-perspective mode"),
-        QuickCommand("/grill-me", "/grill-me ", "Interactive design interview"),
-        QuickCommand("/schedule", "/schedule ", "Schedule recurring or timed task"),
-        QuickCommand("/learn", "/learn ", "Persist a learned rule or setup"),
-        QuickCommand("Proceed", "Proceed", "Approve & proceed with plan", autoSubmit = true),
-        QuickCommand("Status?", "What is the current status?", "Ask for quick status update", autoSubmit = true)
+        QuickCommand("/plan", "/plan ", "执行前分步规划"),
+        QuickCommand("/goal", "/goal ", "长任务自主推进"),
+        QuickCommand("/compact", "/compact", "压缩会话上下文", autoSubmit = true),
+        QuickCommand("/boost", "/boost ", "深度策略思考模式"),
+        QuickCommand("/grill-me", "/grill-me ", "交互式需求追问"),
+        QuickCommand("/schedule", "/schedule ", "定时或周期任务"),
+        QuickCommand("/learn", "/learn ", "沉淀配置或经验规则"),
+        QuickCommand("继续执行", "Proceed", "批准并继续当前计划", autoSubmit = true),
+        QuickCommand("查进度", "What is the current status?", "快速询问当前进度", autoSubmit = true)
     )
 
     private val VERSION_UA_REGEX = Regex("""Version/\d+\.\d+\s+""")

@@ -98,6 +98,10 @@ object CacheMaintenance {
                 }
             }
         }
+        deleted += ImageUploadOptimizer.cleanupExpiredFilesInDir(
+            File(cacheDir, ImageUploadOptimizer.CACHE_SUBDIR),
+            nowMs = nowMs
+        )
         return deleted
     }
 
